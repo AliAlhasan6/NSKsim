@@ -690,7 +690,7 @@ def test_e23_the_module_names_no_truth_function():
     for name in ('sdf_wall_faces', 'bag_overlap', 'resolve_spawn_poses',
                  'DOT_POSES', 'validate_map', 'face_samples', 'world_walls',
                  'knowledge_world', 'elements_in_world', '_segment_arrays',
-                 'TRUTH_TOL_CELLS'):
+                 'TRUTH_TOL_CELLS', 'room_truth', 'truth.json'):
         assert name not in src, name
 
 
