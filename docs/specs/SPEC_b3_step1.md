@@ -1,7 +1,11 @@
-# SPEC B3 step 1 — generator, gate G1, clearance check (v1)
+# SPEC B3 step 1 — generator, gate G1, clearance check (v1.1)
 
-Status: **registered**, 22 Oct 2026, by the commit that adds this file. The rulings of §1,
-the tests of §3 and the items of §4 marked "Ruled 22 Oct" are fixed from this commit.
+Status: **registered** as v1, 22 Oct 2026, at `7f066d9`; v1.1, 22 Oct 2026, by the commit
+that makes this change. The rulings of §1, the tests of §3 and the items of §4 marked
+"Ruled 22 Oct" are fixed from this commit.
+
+Changes from v1: §1.13 no longer puts the commit in the manifest, which has no commit
+column.
 
 Changes from draft 0: C1–C13 ruled; O-a, O-b and O-c ruled; the SDF header carries the seed
 only; §4's defaults ruled as proposed, except item 18 (ruled anew) and the three items left
@@ -235,8 +239,10 @@ generator commit and the SDF's sha256. It adds:
 - Copied from SDF: the physics block (SDF:13–16), the five plugins (SDF:19–30), the lights
   (SDF:33–39) and the ground plane (SDF:41–66).
 - Dropped: the stale header (SDF:5–7). A generated header gives the seed only, not the
-  commit (ruling 13, changed). The commit stays in the truth file (B3:124) and the
-  manifest, so a room's SDF bytes depend only on its seed and the generation rules.
+  commit (ruling 13, changed). The commit stays in the truth file (B3:124), so a room's SDF
+  bytes depend only on its seed and the generation rules. The manifest has no commit column
+  (§1.2): it binds the commit through the truth sha256, and git records the commit that
+  adds each row.
 - World name `room_<seed>`, and `room_knowledge` for G1.
 - **Accepted** (C6): no generated room is simulated before step 2 adds the world-name
   argument (B3:165); SIM:710 still passes `knowledge_world`. Step 1 runs no simulation.
