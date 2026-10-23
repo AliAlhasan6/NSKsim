@@ -1,17 +1,36 @@
 #!/usr/bin/env python3
-"""The B3 room generator's core: one room, drawn, checked and written.
+"""The B3 room generator: rooms drawn, checked and written; G1's room; the
+clearance check; the corpus seeds.
 
-docs/specs/SPEC_b3_step1.md v1.1 (S1): sampling (§1.6, §4 item 2), the rules
-(§1.5), duplicates (§1.7, §4 item 5), reachability (§1.8, §4 item 4), the
-central share (§1.9), names (§1.11, §4 item 12), the SDF (§1.13, §1.16, §4
-items 13 and 17) and the truth file (§1.3): room_truth's output plus the
-spawns, seed, commit, clearance and the SDF's sha256. And the fixed layout
-G1 rebuilds, room_knowledge (§1.12).
+docs/specs/SPEC_b3_step1.md v1.1 (S1). The core: sampling (§1.6, §4 item
+2), the rules (§1.5), duplicates (§1.7, §4 item 5), reachability (§1.8, §4
+item 4), the central share (§1.9), names (§1.11, §4 item 12), the SDF
+(§1.13, §1.16, §4 items 13 and 17) and the truth file (§1.3): room_truth's
+output plus the spawns, seed, commit, clearance and the SDF's sha256. And
+the fixed layout G1 rebuilds, room_knowledge (§1.12).
 
-NOT HERE (step 1's next piece): writing into worlds/gen/, the commit check
-(§1.14), the manifest (§1.2), the clearance check and its seeds (§1.10).
-`write_room` writes into any other folder with the commit passed in (C11),
-and refuses worlds/gen/ until the commit check exists.
+Step 1's third piece: writing into worlds/gen/ behind the commit check
+(§1.14, §4 item 9); the manifest (§1.2, §4 item 6); the clearance check
+(B3 §3.3; §1.9, §4 items 5 and 16); the corpus seeds and the test and
+validation draw (§1.10), as functions; and the command line.
+
+COMMAND LINE.
+    room_gen.py knowledge
+        room_knowledge.sdf and .truth.json into worlds/gen/, with the
+        room's manifest line (§1.12).
+    room_gen.py clearance-check
+        seeds 0-999 at 1.0 and 2.0 m; clearance_check.tsv and
+        clearance_check.txt into worlds/gen/ (B3 §3.3, C5).
+    room_gen.py room SEED --clearance {1.0,2.0} --out DIR [--commit HEX]
+        one room. DIR may be worlds/gen/ (commit check, manifest line) or
+        a folder outside it, which needs --commit (C11).
+    Exit 0 written, 1 refused, 2 bad arguments or robot_radius
+    disagreement (GW), 3 the room is dropped.
+Every write into worlds/gen/ goes through `_destination`, which runs the
+commit check; nothing is ever overwritten.
+
+NOT HERE: step 2's trial rooms (their number is S1 §4 item 1b, open) and the
+corpus run itself (N is set at step 5).
 
 WHAT IT USES. room_truth (RT) for every derived field; through it
 edges_walls, schema_walls and graph_walls (§4 items 9 and 19). GW's
@@ -56,9 +75,10 @@ READINGS OF S1 (where it could not be followed as written, or left a choice).
  10. Truth file keys added to RT's: `spawns` ([x, y, yaw] per robot, in
      robot order), `seed`, `commit`, `clearance_m`, `sdf_sha256`. A key RT
      already has is refused, not overwritten.
- 11. `write_room` refuses worlds/gen/ (and anything under it) until the
-     commit check exists; it refuses to overwrite a file; the commit must
-     be 7 to 40 lowercase hex characters.
+ 11. `write_room` refuses to overwrite a file, and a passed-in commit must
+     be 7 to 40 lowercase hex characters. Its refusal of worlds/gen/ is
+     lifted only for worlds/gen/ itself, behind the commit check (reading
+     20); a folder under worlds/gen/ is still refused.
  12. The yaw guard (B3:115-117) is an explicit ValueError, not `assert`,
      which python -O removes.
  13. "Every generator rule" for G1 (§1.12 item 7): count 2-6; direction;
@@ -76,19 +96,91 @@ READINGS OF S1 (where it could not be followed as written, or left a choice).
      names and rectangles exactly.
  17. G1 check 4 reads from the truth file: 4 boundary walls and 4 slabs, 20
      observable faces, 4 inside and 16 outside corners, 8 slab ends, and no
-     two faces sharing a line and a facing (S:81, no openings). G1's
-     comparison with the committed room_knowledge files waits for the
-     piece that writes worlds/gen/.
+     two faces sharing a line and a facing (S:81, no openings).
+
+Readings added with step 1's third piece.
+ 18. "Every repo module RG or RT imports" (§4 item 9) is read
+     transitively: the repo files a fresh interpreter loads on `import
+     room_gen` (`repo_modules`). That adds trinary_map, which GW imports at
+     module level (GW:191), to item 9's inferred EW, SW and GW. A module
+     under site-packages or dist-packages is not a repo module. GW's
+     function-scoped imports (bag_overlap, robot_divergence,
+     fit_world_transform) are not counted: RG never reaches them, and a
+     test checks that RG's work loads no repo module beyond the import's.
+     The NAV files are added by reading 27.
+ 19. "Equal HEAD": each own file is in HEAD's tree, and its work-tree bytes
+     hash (git hash-object) to HEAD's blob. A staged but uncommitted change
+     differs; an untracked or missing file is refused. REPO_ROOT must be
+     git's top level. git's redirecting variables (GIT_DIR and the like)
+     are cleared, so the check reads the repo that holds RG. The commit
+     recorded is HEAD's full 40 hex characters.
+ 20. Into worlds/gen/ itself the commit comes from the check, and a
+     passed-in commit is refused. A long write (the clearance check) runs
+     the check at the start and again just before writing, and refuses if
+     HEAD moved in between.
+ 21. Manifest and clearance TSVs: a header line naming the nine columns,
+     then one line per room. Columns: seed, clearance_m, slab_count,
+     draws_used, sdf_sha256, truth_sha256, narrowest_gap_m, status,
+     drop_reason. room_knowledge's seed is `null`, as in its SDF header and
+     truth file. `-` marks a value a room does not have: draws_used for
+     room_knowledge (a fixed layout is not drawn); both sha256 for a
+     dropped room (no files would be written); the narrowest gap for a
+     draw-limit drop (no complete layout); drop_reason for a kept room.
+     slab_count is the count drawn, 2 + floor(5u), even when a draw-limit
+     drop never reached it. The narrowest gap is the truth file's value
+     (6 decimals) as Python writes it; the clearance as 1.0 or 2.0.
+ 22. Manifest lines are appended, never replaced: a (seed, clearance)
+     already listed is refused. `write_room` into worlds/gen/ adds the
+     room's own line; `manifest_add` adds lines for any rooms, kept or
+     dropped (the corpus scan's, §4 item 6). Elsewhere no manifest is
+     written unless `manifest_add` is called.
+ 23. Clearance check: the TSV runs 1.0 m then 2.0 m, seed order within
+     each. A run's central share pools only its kept rooms, not
+     room_knowledge. It is summed exactly, in half-centimetres, so the
+     verdict's "under half" has no float tie; the txt shows it to 6
+     decimals. Drops are tallied as draw limit, unreachable and duplicate.
+     "More than 10 %" is dropped x 10 > seeds; "fewer than 150" covers
+     every count 2-6, a count with no kept room included; "under half" is
+     strict. The txt names the TSV's sha256 and holds no wall time, so the
+     same commit gives the same bytes.
+ 24. Corpus (§1.10): scanned from seed 1000 with item 5's pool, so the kept
+     rooms of seeds 0-999 at the same clearance are in it (rescanned when
+     not given). Every room reached, kept or dropped, is returned for the
+     manifest (item 6). The test and validation draw shuffles the corpus
+     list in seed order. A replacement is the lowest kept corpus seed not
+     yet in any role and never dropped; it takes the dropped seed's place
+     in its role, and the report names the seed, role, reason and
+     replacement.
+ 25. Room mode draws every lower seed at the same clearance first, so its
+     duplicate pool is item 5's; from seed 1000 up that is a minute or
+     more. --clearance is 1.0 or 2.0 (B3:86). A dropped room writes
+     nothing, into worlds/gen/ or elsewhere.
+ 26. G1's comparison with the committed room_knowledge files (§4 item 18)
+     also checks that the committed manifest's truth sha256 is the
+     committed truth file's: a check between the committed files, not
+     against the regenerated ones.
+ 27. The five NAV files, experiments/nav/nav2_robot0.yaml to
+     nav2_robot4.yaml, join the own files (ruled 23 Oct, item 9's intent).
+     robot_radius, read from them through GW (C7), decides which rooms are
+     kept (§1.8), so the recorded commit must cover them. They are the
+     files GW's reader opens: NAV_DIR, nav2_robot<k>.yaml for each of
+     NUM_ROBOTS (GW:398-399).
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
+import itertools
 import math
+import os
 import random
 import re
+import shutil
+import subprocess
 import sys
+import time
 from collections import deque
 from pathlib import Path
 
@@ -112,6 +204,27 @@ SIM_PATH = (REPO_ROOT / 'ros2_ws' / 'src' / 'nsk_swarm' / 'launch'
 GEN_DIR = REPO_ROOT / 'worlds' / 'gen'                     # §1.1, B3:121
 GENERATOR = 'experiments/gen/room_gen.py'
 
+# ── worlds/gen/ (§1.2, §1.14; §4 items 6, 9 and 16) ──────────────────────────
+MANIFEST = 'manifest.tsv'
+CLEARANCE_TSV = 'clearance_check.tsv'                      # C5
+CLEARANCE_TXT = 'clearance_check.txt'
+COLUMNS = ('seed', 'clearance_m', 'slab_count', 'draws_used', 'sdf_sha256',
+           'truth_sha256', 'narrowest_gap_m', 'status', 'drop_reason')
+NO_VALUE = '-'                                             # reading 21
+GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
+                 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+                 'GIT_ALTERNATE_OBJECT_DIRECTORIES')       # reading 19
+
+# ── seeds (§1.10) and the clearance check (B3:96-103) ────────────────────────
+CLEARANCE_N = 1000                    # seeds 0-999 at each clearance
+CLEARANCES = (1.0, 2.0)               # B3:86
+CORPUS_FIRST = 1000                   # the corpus: kept seeds from 1000 up
+SPLIT_SEED = 20261022                 # shuffles the corpus list
+N_TEST, N_VALIDATION = 10, 5          # B3:184-191
+ROLES = ('test', 'validation', 'training')
+DROP_KINDS = ('draw limit', 'unreachable', 'duplicate')    # reading 23
+KEPT_MIN = 150                        # rooms kept per slab count (B3:98)
+
 # ── spawns (§1.3, C3) ────────────────────────────────────────────────────────
 # B3:72's DOT_POSES at 08617b2: SIM:78-84 there (git show), the same tuples
 # as SIM:134-140 at HEAD. T19 checks the drift; RG never reads SIM to place.
@@ -133,6 +246,7 @@ THICK_M, HEIGHT_M, Z_M = 0.2, 0.3, 0.15                    # B3:83; S0:198
 
 # ── sampling, in cm (§1.6, §4 item 2) ────────────────────────────────────────
 COUNT_MIN, COUNT_SPAN = 2, 5          # count = 2 + floor(5u): 2 to 6
+COUNTS = tuple(range(COUNT_MIN, COUNT_MIN + COUNT_SPAN))
 L_MIN_CM, L_SPAN = 500, 201           # L = 500 + floor(201u): 500 to 700
 INNER_CM = 995                        # the outer walls' inner face
 GAP_CM = 100                          # the gap
@@ -667,25 +781,566 @@ def room_bytes(room: dict, commit: str) -> tuple[bytes, bytes]:
     return sdf, truth
 
 
-def write_room(folder, room: dict, commit: str) -> dict:
-    """Write <stem>.sdf and <stem>.truth.json into `folder` (reading 11)."""
-    folder = Path(folder).resolve()
-    gen = GEN_DIR.resolve()
-    if folder == gen or gen in folder.parents:
-        raise ValueError(f'{folder} is in worlds/gen/, which needs the commit '
-                         'check of §1.14, not yet built')
+def _create(path: Path, data: bytes) -> None:
+    """Write a new file; an existing one is never overwritten (reading 11)."""
+    with open(path, 'xb') as f:
+        f.write(data)
+
+
+def write_room(folder, room: dict, commit: str | None = None) -> dict:
+    """Write <stem>.sdf and <stem>.truth.json into `folder` (readings 11, 20).
+
+    Into worlds/gen/ the commit comes from the commit check (§1.14) and is
+    not passed in, and the room's manifest line is added (§1.2, reading 22).
+    Anywhere else the commit is passed in (C11) and no manifest is written.
+    Every refusal comes before the first byte is written.
+    """
+    folder, commit, gen = _destination(folder, commit)
     sdf, truth = room_bytes(room, commit)
     paths = {'sdf': folder / f'{room["stem"]}.sdf',
              'truth': folder / f'{room["stem"]}.truth.json'}
     for p in paths.values():
         if p.exists():
             raise ValueError(f'{p} exists; it is never overwritten')
+    if gen:
+        line = room_line(room, commit, (sdf, truth))
+        manifest_text = _manifest_text(folder, [line])
     folder.mkdir(parents=True, exist_ok=True)
-    paths['sdf'].write_bytes(sdf)
-    paths['truth'].write_bytes(truth)
+    _create(paths['sdf'], sdf)
+    _create(paths['truth'], truth)
+    if gen:
+        _append(folder / MANIFEST, manifest_text)
     return {'sdf': paths['sdf'], 'truth': paths['truth'],
             'sdf_sha256': hashlib.sha256(sdf).hexdigest(),
-            'truth_sha256': hashlib.sha256(truth).hexdigest()}
+            'truth_sha256': hashlib.sha256(truth).hexdigest(),
+            'commit': commit, 'manifest': folder / MANIFEST if gen else None}
+
+
+# ─────────────────── the commit check (§1.14, §4 item 9) ─────────────────────
+
+class Refused(ValueError):
+    """§1.14's refusal: a write into worlds/gen/ that the commit check
+    cannot vouch for."""
+
+
+# Run in a fresh interpreter (reading 18): the repo files `import room_gen`
+# loads, as paths relative to the repo root.
+_IMPORTS = r'''
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+import room_gen
+seen = set()
+for m in list(sys.modules.values()):
+    f = getattr(m, '__file__', None)
+    if not f:
+        continue
+    p = Path(f).resolve()
+    if root in p.parents and not {'site-packages', 'dist-packages'} & set(
+            p.parts):
+        seen.add(p.relative_to(root).as_posix())
+print('\n'.join(sorted(seen)))
+'''
+
+
+def repo_modules() -> list[str]:
+    """The repo modules a fresh interpreter loads on `import room_gen`,
+    repo-relative and sorted (reading 18)."""
+    here = Path(__file__).resolve()
+    out = subprocess.run([sys.executable, '-c', _IMPORTS, str(here.parents[2]),
+                          str(here.parent)], cwd=here.parent,
+                         capture_output=True, text=True, timeout=300)
+    if out.returncode != 0:
+        raise Refused('cannot list the modules room_gen imports: '
+                      + out.stderr.strip()[-800:])
+    return [ln for ln in out.stdout.splitlines() if ln]
+
+
+def nav_files() -> list[Path]:
+    """The five files robot_radius is read from: GW's reader opens
+    NAV_DIR / nav2_robot<k>.yaml for each robot (GW:398-399; reading 27)."""
+    return [Path(gw.NAV_DIR) / f'nav2_robot{k}.yaml'
+            for k in range(gw.NUM_ROBOTS)]
+
+
+def own_files() -> list[str]:
+    """§4 item 9: RG, RT, the knowledge world SDF, every repo module RG or
+    RT imports, and the five NAV files (reading 27), repo-relative and
+    sorted. Read from where this file lies, not from REPO_ROOT."""
+    here = Path(__file__).resolve()
+    root = here.parents[2]
+    files = set(repo_modules())
+    files |= {here.relative_to(root).as_posix(),
+              Path(rt.__file__).resolve().relative_to(root).as_posix(),
+              SDF_PATH.resolve().relative_to(root).as_posix()}
+    files |= {p.resolve().relative_to(root).as_posix() for p in nav_files()}
+    return sorted(files)
+
+
+def _git(root: Path, *args: str) -> str:
+    """git in `root`, its redirecting variables cleared (reading 19)."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_REDIRECTS}
+    try:
+        out = subprocess.run(['git', '-C', str(root), *args],
+                             capture_output=True, env=env, timeout=120)
+    except OSError as e:
+        raise Refused(f'git cannot run: {e}') from e
+    if out.returncode != 0:
+        err = out.stderr.decode('utf-8', 'replace').strip()
+        raise Refused(f'git {args[0]} failed in {root}: {err}')
+    return out.stdout.decode('utf-8', 'surrogateescape')
+
+
+def commit_check(files=None) -> str:
+    """§1.14 and §4 item 9: HEAD's commit, when each of the generator's own
+    files equals HEAD (reading 19); otherwise Refused, naming every file
+    that does not. `files` (repo-relative) defaults to `own_files()`; the
+    repo is REPO_ROOT."""
+    root = Path(REPO_ROOT).resolve()
+    if shutil.which('git') is None:
+        raise Refused('git is not on PATH, so the commit check (S1 §1.14) '
+                      'cannot run')
+    top = Path(_git(root, 'rev-parse', '--show-toplevel').strip()).resolve()
+    if top != root:
+        raise Refused(f'{root} is not the top of its git work tree ({top})')
+    commit = _git(root, 'rev-parse', '--verify', 'HEAD^{commit}').strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise Refused(f'HEAD is {commit!r}, not a 40-hex commit')
+    files = own_files() if files is None else sorted(set(files))
+    tree = {}
+    for entry in _git(root, 'ls-tree', '-r', '-z', commit, '--',
+                      *files).split('\0'):
+        if entry:
+            meta, path = entry.split('\t', 1)
+            tree[path] = meta.split()[2]
+    present = [f for f in files if (root / f).is_file()]
+    work = (dict(zip(present, _git(root, 'hash-object', '--',
+                                   *present).split()))
+            if present else {})
+    wrong = []
+    for f in files:
+        if f not in tree:
+            wrong.append(f'{f} is not in HEAD')
+        elif f not in work:
+            wrong.append(f'{f} is missing')
+        elif work[f] != tree[f]:
+            wrong.append(f'{f} differs from HEAD')
+    if wrong:
+        raise Refused(f'the generator\'s own files must equal HEAD '
+                      f'{commit[:12]} to write into worlds/gen/ (S1 §1.14, '
+                      f'§4 item 9): ' + '; '.join(wrong))
+    return commit
+
+
+def _destination(folder, commit) -> tuple[Path, str, bool]:
+    """Where a write goes and the commit it records: (folder, commit, gen).
+
+    worlds/gen/ itself: the commit check's commit; a passed-in one is
+    refused (reading 20). Under worlds/gen/: refused (reading 11).
+    Elsewhere: the commit passed in, 7-40 lowercase hex (C11).
+    """
+    folder = Path(folder).resolve()
+    gen = Path(GEN_DIR).resolve()
+    if folder == gen:
+        if commit is not None:
+            raise ValueError(f'{folder} is worlds/gen/: its commit is read '
+                             'from git by the commit check (S1 §1.14), '
+                             'never passed in')
+        return folder, commit_check(), True
+    if gen in folder.parents:
+        raise ValueError(f'{folder} is under worlds/gen/; generated files go '
+                         'in worlds/gen/ itself (S1 §1.1)')
+    _check_commit(commit)
+    return folder, commit, False
+
+
+# ─────────────────────── the manifest (§1.2, §4 item 6) ──────────────────────
+
+def room_line(room: dict, commit: str, data=None) -> dict:
+    """§1.2's nine columns for one room, kept or dropped, as text (reading
+    21). `data` is the room's (SDF, truth) bytes when already made; the
+    hashes are of those bytes, never of files (§4 item 16)."""
+    _check_commit(commit)
+    kept = room['status'] == 'kept'
+    if kept:
+        sdf, truth = data if data is not None else room_bytes(room, commit)
+        shas = (hashlib.sha256(sdf).hexdigest(),
+                hashlib.sha256(truth).hexdigest())
+    else:
+        shas = (NO_VALUE, NO_VALUE)
+    gap = (room.get('truth') or {}).get('narrowest_gap')
+    count = room['count'] if 'count' in room else len(room['layout'])
+    used = room.get('draws_used')
+    line = {'seed': 'null' if room['seed'] is None else str(int(room['seed'])),
+            'clearance_m': str(float(room['clearance'])),
+            'slab_count': str(int(count)),
+            'draws_used': NO_VALUE if used is None else str(int(used)),
+            'sdf_sha256': shas[0], 'truth_sha256': shas[1],
+            'narrowest_gap_m': (NO_VALUE if gap is None
+                                else repr(float(gap[0]))),
+            'status': room['status'],
+            'drop_reason': NO_VALUE if kept else str(room['reason'])}
+    for k, v in line.items():
+        if not v or any(ch in v for ch in '\t\r\n'):
+            raise ValueError(f'{k} {v!r} cannot be a TSV field')
+    return line
+
+
+def tsv_text(lines) -> str:
+    """The header naming the nine columns, then one line per room."""
+    return ''.join('\t'.join(row) + '\n' for row in
+                   [COLUMNS] + [[ln[c] for c in COLUMNS] for ln in lines])
+
+
+def read_tsv(path) -> list[dict]:
+    """A manifest or clearance TSV back as one dict per room; refuses a file
+    whose header or any line is not §1.2's nine columns."""
+    text = Path(path).read_text(encoding='utf-8')
+    if not text.endswith('\n'):
+        raise ValueError(f'{path} does not end in a newline')
+    rows = [r.split('\t') for r in text[:-1].split('\n')]
+    if rows[0] != list(COLUMNS):
+        raise ValueError(f'{path}: the header is not §1.2\'s nine columns')
+    for k, r in enumerate(rows[1:], 2):
+        if len(r) != len(COLUMNS) or not all(r):
+            raise ValueError(f'{path}:{k} is not nine fields')
+    return [dict(zip(COLUMNS, r)) for r in rows[1:]]
+
+
+def _manifest_text(folder: Path, lines: list[dict]) -> str:
+    """What appending `lines` to folder's manifest writes: the header too if
+    the file is new. Refuses a (seed, clearance) already listed or listed
+    twice (reading 22)."""
+    path = folder / MANIFEST
+    have = read_tsv(path) if path.exists() else []
+    keys = {(ln['seed'], ln['clearance_m']) for ln in have}
+    for ln in lines:
+        key = (ln['seed'], ln['clearance_m'])
+        if key in keys:
+            raise ValueError(f'{path} already lists seed {key[0]} at {key[1]} '
+                             'm; a line is never replaced')
+        keys.add(key)
+    text = tsv_text(lines)
+    return text.split('\n', 1)[1] if path.exists() else text
+
+
+def _append(path: Path, text: str) -> None:
+    with open(path, 'ab') as f:
+        f.write(text.encode('utf-8'))
+
+
+def manifest_add(folder, rooms, commit: str | None = None) -> Path:
+    """Append one line per room, kept or dropped, to folder's manifest.tsv
+    (§1.2, §4 item 6), behind `_destination` like every write."""
+    rooms = list(rooms)
+    if not rooms:
+        raise ValueError('no rooms to add')
+    folder, commit, _gen = _destination(folder, commit)
+    text = _manifest_text(folder, [room_line(r, commit) for r in rooms])
+    folder.mkdir(parents=True, exist_ok=True)
+    _append(folder / MANIFEST, text)
+    return folder / MANIFEST
+
+
+# ──────────────────────────── seeds (§1.10) ──────────────────────────────────
+
+def scan(clearance: float, robot_radius: float, first: int = 0,
+         kept: dict | None = None):
+    """Rooms seed by seed from `first`, endlessly; the caller stops.
+
+    Each room's pool is §4 item 5's: our room and every kept room with a
+    lower seed at this clearance. From seed 0 the pool is built here; from a
+    later seed `kept` must hold every kept layout below it (seed -> layout),
+    as an earlier scan at this clearance leaves it. `kept` is updated in
+    place, before each room is yielded.
+    """
+    if first < 0:
+        raise ValueError(f'seed {first} is negative')
+    if first > 0 and kept is None:
+        raise ValueError(f'a scan from seed {first} needs the kept rooms '
+                         'below it (S1 §4 item 5)')
+    kept = {} if kept is None else kept
+    if any(s >= first for s in kept):
+        raise ValueError(f'the kept rooms reach seed {max(kept)}, not below '
+                         f'{first}')
+    for seed in itertools.count(first):
+        room = draw_room(seed, clearance, robot_radius, pool_for(seed, kept))
+        if room['status'] == 'kept':
+            kept[seed] = room['layout']
+        yield room
+
+
+def room_at(seed: int, clearance: float, robot_radius: float) -> dict:
+    """One seed's room against §4 item 5's whole pool: every lower seed at
+    the same clearance is drawn first (reading 25)."""
+    if seed < 0:
+        raise ValueError(f'seed {seed} is negative')
+    for room in scan(clearance, robot_radius):
+        if room['seed'] == seed:
+            return room
+    raise AssertionError('unreachable')
+
+
+def corpus(n: int, clearance: float, robot_radius: float,
+           kept: dict | None = None) -> tuple[list[int], list[dict]]:
+    """§1.10: the first n kept seeds from 1000 up, at the chosen clearance.
+
+    Returns (seeds, rooms): the n seeds, and every room the scan reached
+    from seed 1000 to the n-th kept one, kept or dropped, for the manifest
+    (§4 item 6). `kept`: the kept layouts of seeds 0-999 at this clearance
+    (§4 item 5); None rescans them here (reading 24). Rooms kept beyond the
+    n-th, the replacements, come from a further call with a larger n.
+    """
+    if n < 1:
+        raise ValueError(f'a corpus of {n} rooms')
+    if kept is None:
+        kept = {}
+        for _room in itertools.islice(scan(clearance, robot_radius, 0, kept),
+                                      CORPUS_FIRST):
+            pass
+    else:
+        kept = dict(kept)
+    seeds, reached = [], []
+    for room in scan(clearance, robot_radius, CORPUS_FIRST, kept):
+        reached.append(room)
+        if room['status'] == 'kept':
+            seeds.append(room['seed'])
+            if len(seeds) == n:
+                break
+    return seeds, reached
+
+
+def split(corpus_seeds) -> dict:
+    """§1.10, B3:184-191: random.Random(20261022) shuffles the corpus list,
+    in seed order (reading 24); the first 10 are test rooms, the next 5
+    validation rooms, the rest training. `dropped` starts empty."""
+    seeds = sorted(int(s) for s in corpus_seeds)
+    if len(set(seeds)) != len(seeds):
+        raise ValueError('a corpus seed is repeated')
+    if len(seeds) < N_TEST + N_VALIDATION:
+        raise ValueError(f'{len(seeds)} corpus seeds; the test and validation '
+                         f'rooms alone take {N_TEST + N_VALIDATION}')
+    random.Random(SPLIT_SEED).shuffle(seeds)
+    return {'test': seeds[:N_TEST],
+            'validation': seeds[N_TEST:N_TEST + N_VALIDATION],
+            'training': seeds[N_TEST + N_VALIDATION:], 'dropped': []}
+
+
+def replace(roles: dict, seed: int, reason: str,
+            kept_seeds) -> tuple[dict, str]:
+    """§1.10 and S0 §4.5: a room dropped later is replaced by the next unused
+    kept seed in the same role, and the drop is reported (reading 24).
+
+    `kept_seeds`: the kept corpus seeds the scan has reached, beyond the
+    first N too. Returns the new roles, with the replacement in the dropped
+    seed's place and the drop recorded, and the report line.
+    """
+    role = next((r for r in ROLES if seed in roles[r]), None)
+    if role is None:
+        raise ValueError(f'room_{seed} has no role to replace')
+    if not reason or '\n' in reason:
+        raise ValueError('a drop needs its reason, on one line')
+    used = ({s for r in ROLES for s in roles[r]}
+            | {d['seed'] for d in roles['dropped']})
+    new = next((s for s in sorted(int(s) for s in kept_seeds)
+                if s >= CORPUS_FIRST and s not in used), None)
+    if new is None:
+        raise ValueError('no unused kept corpus seed is left; scan further')
+    out = {r: list(roles[r]) for r in ROLES}
+    out[role][out[role].index(seed)] = new
+    out['dropped'] = list(roles['dropped']) + [
+        {'seed': seed, 'role': role, 'reason': reason, 'replaced_by': new}]
+    return out, (f'room_{seed} ({role}) dropped: {reason}; replaced by '
+                 f'room_{new}')
+
+
+# ─────────────────── the clearance check (B3:96-103, C5) ─────────────────────
+
+def central_half_cm(layout: list) -> tuple[int, int]:
+    """§1.9 exactly, in half-centimetres: (length inside |x|, |y| <= 5 m,
+    total length) of the slabs' centrelines; central_share x 200."""
+    lim = 2 * round(CENTRAL_HALF_M * 100)
+    inside = total = 0
+    for s in layout:
+        along, across = ((s['cx_cm'], s['cy_cm']) if s['dir'] == 'x'
+                         else (s['cy_cm'], s['cx_cm']))
+        lo, hi = 2 * along - s['L_cm'], 2 * along + s['L_cm']
+        total += 2 * s['L_cm']
+        if abs(2 * across) <= lim:
+            inside += max(0, min(hi, lim) - max(lo, -lim))
+    return inside, total
+
+
+def _drop_kind(reason: str) -> str:
+    kind = next((k for k in DROP_KINDS if reason.startswith(k)), None)
+    if kind is None:
+        raise ValueError(f'a drop reason of no known kind: {reason!r}')
+    return kind
+
+
+def clearance_run(clearance: float, robot_radius: float, commit: str,
+                  n_seeds: int | None = None) -> dict:
+    """Seeds 0 to n-1 at one clearance, with this run's own pool (§4 item 5):
+    one TSV line per room (C5; §4 item 16, hashes from bytes in memory) and
+    the figures B3:96-103 needs."""
+    n = CLEARANCE_N if n_seeds is None else int(n_seeds)
+    lines = []
+    kept_by_count = {k: 0 for k in COUNTS}
+    drawn_by_count = {k: 0 for k in COUNTS}
+    dropped_by = {k: 0 for k in DROP_KINDS}
+    inside = total = 0
+    for room in itertools.islice(scan(clearance, robot_radius), n):
+        lines.append(room_line(room, commit))
+        drawn_by_count[room['count']] += 1
+        if room['status'] == 'kept':
+            kept_by_count[len(room['layout'])] += 1
+            i, t = central_half_cm(room['layout'])
+            inside, total = inside + i, total + t
+        else:
+            dropped_by[_drop_kind(room['reason'])] += 1
+    kept = sum(kept_by_count.values())
+    return {'lines': lines,
+            'figures': {'clearance': float(clearance), 'seeds': n,
+                        'kept': kept, 'dropped': n - kept,
+                        'dropped_by': dropped_by,
+                        'drawn_by_count': drawn_by_count,
+                        'kept_by_count': kept_by_count,
+                        'central_inside_hcm': inside,
+                        'central_total_hcm': total}}
+
+
+def verdict(at_1: dict, at_2: dict) -> dict:
+    """B3:96-103: 2.0 m, unless in the 2.0 m run more than 10 % of seeds are
+    dropped or any slab count keeps fewer than 150 rooms, or the 2.0 m run's
+    central share is under half the 1.0 m run's; then 1.0 m. Exact integer
+    arithmetic (reading 23)."""
+    for f in (at_1, at_2):
+        if f['central_total_hcm'] <= 0:
+            raise ValueError(f'the {f["clearance"]} m run kept no slab, so '
+                             'its central share is undefined')
+    drops = 10 * at_2['dropped'] > at_2['seeds']
+    thin = {k: at_2['kept_by_count'].get(k, 0) for k in COUNTS
+            if at_2['kept_by_count'].get(k, 0) < KEPT_MIN}
+    low = (2 * at_2['central_inside_hcm'] * at_1['central_total_hcm']
+           < at_1['central_inside_hcm'] * at_2['central_total_hcm'])
+    return {'clearance': 1.0 if (drops or thin or low) else 2.0,
+            'too_many_drops': drops, 'thin_counts': thin,
+            'central_share_low': low}
+
+
+def _share(f: dict) -> float:
+    return f['central_inside_hcm'] / f['central_total_hcm']
+
+
+def clearance_texts(runs: dict, v: dict, commit: str, radius: float,
+                    where: str) -> tuple[str, str]:
+    """clearance_check.tsv and clearance_check.txt (§1.2, reading 23)."""
+    tsv = tsv_text([ln for c in CLEARANCES for ln in runs[c]['lines']])
+    f1, f2 = runs[1.0]['figures'], runs[2.0]['figures']
+    n_lines = sum(len(runs[c]['lines']) for c in CLEARANCES)
+    seeds = sorted({f1['seeds'], f2['seeds']})
+    seeds_s = f'0-{seeds[0] - 1}' if len(seeds) == 1 else str(seeds)
+
+    def row(label, a, b):
+        return f'{label:<40}{a!s:>11}{b!s:>11}'
+
+    def yes(flag):
+        return 'yes' if flag else 'no'
+
+    def kept_n(f, k):
+        return f['kept_by_count'].get(k, 0)
+
+    fewest = min(COUNTS, key=lambda k: (kept_n(f2, k), k))
+    half = _share(f1) / 2
+    table = [row('', '1.0 m', '2.0 m'),
+             row('seeds', f1['seeds'], f2['seeds']),
+             row('kept', f1['kept'], f2['kept']),
+             row('dropped', f1['dropped'], f2['dropped'])]
+    table += [row(f'  {k}', f1['dropped_by'][k], f2['dropped_by'][k])
+              for k in DROP_KINDS]
+    table.append(row('dropped, share of seeds',
+                     f'{100 * f1["dropped"] / f1["seeds"]:.2f} %',
+                     f'{100 * f2["dropped"] / f2["seeds"]:.2f} %'))
+    table += [row(f'drawn with {k} slabs', f1['drawn_by_count'].get(k, 0),
+                  f2['drawn_by_count'].get(k, 0)) for k in COUNTS]
+    table += [row(f'kept with {k} slabs', kept_n(f1, k), kept_n(f2, k))
+              for k in COUNTS]
+    table += [row('slab length inside the central 10 m (m)',
+                  f'{f1["central_inside_hcm"] / 200:.3f}',
+                  f'{f2["central_inside_hcm"] / 200:.3f}'),
+              row('slab length (m)', f'{f1["central_total_hcm"] / 200:.3f}',
+                  f'{f2["central_total_hcm"] / 200:.3f}'),
+              row('central share', f'{_share(f1):.6f}', f'{_share(f2):.6f}')]
+    thin = ('; '.join(f'{k} slabs keep {n}'
+                      for k, n in v['thin_counts'].items())
+            if v['thin_counts']
+            else f'fewest {kept_n(f2, fewest)}, with {fewest} slabs')
+    checks = (
+        ('more than 10 % of seeds are dropped', v['too_many_drops'],
+         f'{f2["dropped"]} of {f2["seeds"]}'),
+        ('a slab count (2-6) keeps fewer than 150 rooms',
+         bool(v['thin_counts']), thin),
+        ("the central share is under half the 1.0 m run's",
+         v['central_share_low'],
+         f'{_share(f2):.6f} against half of {_share(f1):.6f}, {half:.6f}'))
+    rule = (['Rule (SPEC_b3 section 3.3): 2.0 m, unless in the 2.0 m run']
+            + [f'  {label:<50}{yes(flag):<5}{detail}'
+               for label, flag, detail in checks]
+            + ['then 1.0 m.'])
+    head = [
+        'clearance_check.txt',
+        'The clearance check of SPEC_b3 section 3.3, written by',
+        f'{GENERATOR} (SPEC_b3_step1 v1.1: sections 1.2, 1.9',
+        'and 1.10; section 4 items 5 and 16).',
+        '',
+        f'{"generator commit":<22}{commit}',
+        f'{"clearance_check.tsv":<22}sha256 '
+        f'{hashlib.sha256(tsv.encode("utf-8")).hexdigest()}',
+        f'{"":<22}{n_lines} lines after the header, one per room',
+        f'{"robot_radius":<22}{radius} m, {where}, read through graph_walls',
+        f'{"":<22}from all five NAV files, which agree',
+        f'{"seeds":<22}{seeds_s} at each clearance',
+        f'{"duplicate pool":<22}each clearance its own: every kept room with '
+        'a lower',
+        f'{"":<22}seed at that clearance, plus room_knowledge',
+        f'{"hashes":<22}from the bytes the generator would write, in memory;',
+        f'{"":<22}no room file is written',
+        '']
+    tail = ['', f'{"verdict":<22}{v["clearance"]} m']
+    txt = '\n'.join(head + table + [''] + rule + tail) + '\n'
+    return tsv, txt
+
+
+def write_clearance_check(folder, commit: str | None = None,
+                          n_seeds: int | None = None) -> dict:
+    """The clearance check (B3:96-103) at both clearances, each with its own
+    pool (§4 item 5), into `folder`: clearance_check.tsv, one line per room
+    (C5), and clearance_check.txt. No room file is written (§4 item 16).
+    Into worlds/gen/ the commit check runs at the start and again before
+    writing (reading 20)."""
+    folder, commit, gen = _destination(folder, commit)
+    paths = {'tsv': folder / CLEARANCE_TSV, 'txt': folder / CLEARANCE_TXT}
+
+    def free():
+        for p in paths.values():
+            if p.exists():
+                raise ValueError(f'{p} exists; it is never overwritten')
+
+    free()
+    radius, where = read_robot_radius()
+    runs = {c: clearance_run(c, radius, commit, n_seeds) for c in CLEARANCES}
+    v = verdict(runs[1.0]['figures'], runs[2.0]['figures'])
+    tsv, txt = clearance_texts(runs, v, commit, radius, where)
+    if gen and commit_check() != commit:
+        raise Refused(f'HEAD moved from {commit[:12]} during the clearance '
+                      'check; nothing written')
+    free()
+    folder.mkdir(parents=True, exist_ok=True)
+    _create(paths['tsv'], tsv.encode('utf-8'))
+    _create(paths['txt'], txt.encode('utf-8'))
+    return {**paths, 'commit': commit, 'verdict': v,
+            'figures': {c: runs[c]['figures'] for c in CLEARANCES}}
 
 
 # ───────────────────────────── spawn drift (T19) ─────────────────────────────
@@ -706,3 +1361,79 @@ def check_spawns(path=SIM_PATH) -> None:
     if got != list(SPAWNS):
         raise ValueError(f'DOT_POSES in {path} is {got}, and RG holds '
                          f'{SPAWN_REV}\'s {list(SPAWNS)}')
+
+
+# ───────────────────────────── command line ──────────────────────────────────
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog='room_gen.py',
+        description='B3 room generator (docs/specs/SPEC_b3_step1.md v1.1). '
+                    'Every write into worlds/gen/ runs the commit check '
+                    '(section 1.14); nothing is overwritten.')
+    sub = p.add_subparsers(dest='mode', required=True, metavar='MODE')
+    sub.add_parser('knowledge', help='room_knowledge into worlds/gen/, with '
+                   'its manifest line (G1, section 1.12)')
+    sub.add_parser('clearance-check', help='seeds 0-999 at 1.0 and 2.0 m; '
+                   'clearance_check.tsv and .txt into worlds/gen/')
+    r = sub.add_parser('room', help='one seed\'s room into a folder')
+    r.add_argument('seed', type=int)
+    r.add_argument('--clearance', type=float, required=True,
+                   help='1.0 or 2.0 (m)')
+    r.add_argument('--out', required=True,
+                   help='worlds/gen/, or a folder outside it')
+    r.add_argument('--commit', help='the commit to record; needed outside '
+                   'worlds/gen/, refused there')
+    return p
+
+
+def _say(written: dict) -> None:
+    for key in ('sdf', 'truth', 'tsv', 'txt'):
+        if key in written:
+            print(f'wrote {written[key]}')
+    if written.get('manifest'):
+        print(f'added a line to {written["manifest"]}')
+    print(f'commit {written["commit"]}')
+
+
+def main(argv=None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.mode == 'room':
+        if args.seed < 0:
+            parser.error(f'seed {args.seed} is negative')
+        if args.clearance not in CLEARANCES:
+            parser.error(f'--clearance is 1.0 or 2.0 (B3:86), not '
+                         f'{args.clearance}')
+    try:
+        if args.mode == 'knowledge':
+            radius, _where = read_robot_radius()
+            _say(write_room(GEN_DIR, knowledge_room(radius)))
+        elif args.mode == 'clearance-check':
+            t0 = time.monotonic()
+            out = write_clearance_check(GEN_DIR)
+            _say(out)
+            print(f'verdict {out["verdict"]["clearance"]} m, in '
+                  f'{time.monotonic() - t0:.0f} s')
+        else:
+            folder, _commit, gen = _destination(args.out, args.commit)
+            radius, _where = read_robot_radius()
+            if args.seed:
+                print(f'room_gen: drawing seeds 0-{args.seed - 1} at '
+                      f'{args.clearance} m first, for the duplicate pool '
+                      '(S1 section 4 item 5)', file=sys.stderr)
+            room = room_at(args.seed, args.clearance, radius)
+            if room['status'] != 'kept':
+                print(f'room_gen: {room["stem"]} at {args.clearance} m is '
+                      f'dropped: {room["reason"]}; nothing written',
+                      file=sys.stderr)
+                return 3
+            _say(write_room(folder, room, None if gen else args.commit))
+    except (ValueError, RuntimeError) as e:          # Refused is a ValueError
+        print(f'room_gen: refused: {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
