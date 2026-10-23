@@ -1,0 +1,1376 @@
+{
+  "boundary_length_m": {
+    "E": 19.9,
+    "N": 19.9,
+    "S": 19.9,
+    "W": 19.9
+  },
+  "caps": [
+    {
+      "end": 0,
+      "face": "maze_h1-x",
+      "p0": [
+        -6.0,
+        2.9
+      ],
+      "p1": [
+        -6.0,
+        3.1
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 1,
+      "face": "maze_h1+x",
+      "p0": [
+        1.0,
+        2.9
+      ],
+      "p1": [
+        1.0,
+        3.1
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 0,
+      "face": "maze_h2-x",
+      "p0": [
+        -1.0,
+        -3.1
+      ],
+      "p1": [
+        -1.0,
+        -2.9
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 1,
+      "face": "maze_h2+x",
+      "p0": [
+        6.0,
+        -3.1
+      ],
+      "p1": [
+        6.0,
+        -2.9
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 0,
+      "face": "maze_v1-y",
+      "p0": [
+        -4.1,
+        -4.0
+      ],
+      "p1": [
+        -3.9,
+        -4.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 1,
+      "face": "maze_v1+y",
+      "p0": [
+        -4.1,
+        1.0
+      ],
+      "p1": [
+        -3.9,
+        1.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 0,
+      "face": "maze_v2-y",
+      "p0": [
+        3.9,
+        -1.0
+      ],
+      "p1": [
+        4.1,
+        -1.0
+      ],
+      "slab": "maze_v2"
+    },
+    {
+      "end": 1,
+      "face": "maze_v2+y",
+      "p0": [
+        3.9,
+        4.0
+      ],
+      "p1": [
+        4.1,
+        4.0
+      ],
+      "slab": "maze_v2"
+    }
+  ],
+  "clearance_m": 2.0,
+  "commit": "5a19f49502b8eb317935be2685568413a1efc5df",
+  "corners": [
+    {
+      "faces": [
+        "W",
+        "S"
+      ],
+      "name": "WS",
+      "p": [
+        -9.95,
+        -9.95
+      ]
+    },
+    {
+      "faces": [
+        "W",
+        "N"
+      ],
+      "name": "WN",
+      "p": [
+        -9.95,
+        9.95
+      ]
+    },
+    {
+      "faces": [
+        "E",
+        "S"
+      ],
+      "name": "ES",
+      "p": [
+        9.95,
+        -9.95
+      ]
+    },
+    {
+      "faces": [
+        "E",
+        "N"
+      ],
+      "name": "EN",
+      "p": [
+        9.95,
+        9.95
+      ]
+    }
+  ],
+  "counts": {
+    "caps": 8,
+    "faces": 12,
+    "facing_pairs": 12,
+    "inside_corners": 4,
+    "observable_faces": 20,
+    "outside_corners": 16,
+    "slab_ends": 8,
+    "slabs": 4,
+    "walls": 8
+  },
+  "faces": {
+    "E": {
+      "ax": "x",
+      "axis": 1,
+      "ends": [
+        [
+          9.95,
+          -9.95
+        ],
+        [
+          9.95,
+          9.95
+        ]
+      ],
+      "hi": 9.95,
+      "length_m": 19.9,
+      "lo": -9.95,
+      "n": [
+        -1.0,
+        0.0
+      ],
+      "name": "E",
+      "source": "wall_east.west",
+      "tag": "boundary",
+      "v": 9.95
+    },
+    "N": {
+      "ax": "y",
+      "axis": 3,
+      "ends": [
+        [
+          -9.95,
+          9.95
+        ],
+        [
+          9.95,
+          9.95
+        ]
+      ],
+      "hi": 9.95,
+      "length_m": 19.9,
+      "lo": -9.95,
+      "n": [
+        0.0,
+        -1.0
+      ],
+      "name": "N",
+      "source": "wall_north.south",
+      "tag": "boundary",
+      "v": 9.95
+    },
+    "S": {
+      "ax": "y",
+      "axis": 2,
+      "ends": [
+        [
+          -9.95,
+          -9.95
+        ],
+        [
+          9.95,
+          -9.95
+        ]
+      ],
+      "hi": 9.95,
+      "length_m": 19.9,
+      "lo": -9.95,
+      "n": [
+        0.0,
+        1.0
+      ],
+      "name": "S",
+      "source": "wall_south.north",
+      "tag": "boundary",
+      "v": -9.95
+    },
+    "W": {
+      "ax": "x",
+      "axis": 0,
+      "ends": [
+        [
+          -9.95,
+          -9.95
+        ],
+        [
+          -9.95,
+          9.95
+        ]
+      ],
+      "hi": 9.95,
+      "length_m": 19.9,
+      "lo": -9.95,
+      "n": [
+        1.0,
+        0.0
+      ],
+      "name": "W",
+      "source": "wall_west.east",
+      "tag": "boundary",
+      "v": -9.95
+    },
+    "maze_h1+x": {
+      "ax": "x",
+      "axis": 0,
+      "ends": [
+        [
+          1.0,
+          2.9
+        ],
+        [
+          1.0,
+          3.1
+        ]
+      ],
+      "hi": 3.1,
+      "length_m": 0.2,
+      "lo": 2.9,
+      "n": [
+        1.0,
+        0.0
+      ],
+      "name": "maze_h1+x",
+      "source": "maze_h1.east",
+      "tag": "cap",
+      "v": 1.0
+    },
+    "maze_h1+y": {
+      "ax": "y",
+      "axis": 2,
+      "ends": [
+        [
+          -6.0,
+          3.1
+        ],
+        [
+          1.0,
+          3.1
+        ]
+      ],
+      "hi": 1.0,
+      "length_m": 7.0,
+      "lo": -6.0,
+      "n": [
+        0.0,
+        1.0
+      ],
+      "name": "maze_h1+y",
+      "source": "maze_h1.north",
+      "tag": "long",
+      "v": 3.1
+    },
+    "maze_h1-x": {
+      "ax": "x",
+      "axis": 1,
+      "ends": [
+        [
+          -6.0,
+          2.9
+        ],
+        [
+          -6.0,
+          3.1
+        ]
+      ],
+      "hi": 3.1,
+      "length_m": 0.2,
+      "lo": 2.9,
+      "n": [
+        -1.0,
+        0.0
+      ],
+      "name": "maze_h1-x",
+      "source": "maze_h1.west",
+      "tag": "cap",
+      "v": -6.0
+    },
+    "maze_h1-y": {
+      "ax": "y",
+      "axis": 3,
+      "ends": [
+        [
+          -6.0,
+          2.9
+        ],
+        [
+          1.0,
+          2.9
+        ]
+      ],
+      "hi": 1.0,
+      "length_m": 7.0,
+      "lo": -6.0,
+      "n": [
+        0.0,
+        -1.0
+      ],
+      "name": "maze_h1-y",
+      "source": "maze_h1.south",
+      "tag": "long",
+      "v": 2.9
+    },
+    "maze_h2+x": {
+      "ax": "x",
+      "axis": 0,
+      "ends": [
+        [
+          6.0,
+          -3.1
+        ],
+        [
+          6.0,
+          -2.9
+        ]
+      ],
+      "hi": -2.9,
+      "length_m": 0.2,
+      "lo": -3.1,
+      "n": [
+        1.0,
+        0.0
+      ],
+      "name": "maze_h2+x",
+      "source": "maze_h2.east",
+      "tag": "cap",
+      "v": 6.0
+    },
+    "maze_h2+y": {
+      "ax": "y",
+      "axis": 2,
+      "ends": [
+        [
+          -1.0,
+          -2.9
+        ],
+        [
+          6.0,
+          -2.9
+        ]
+      ],
+      "hi": 6.0,
+      "length_m": 7.0,
+      "lo": -1.0,
+      "n": [
+        0.0,
+        1.0
+      ],
+      "name": "maze_h2+y",
+      "source": "maze_h2.north",
+      "tag": "long",
+      "v": -2.9
+    },
+    "maze_h2-x": {
+      "ax": "x",
+      "axis": 1,
+      "ends": [
+        [
+          -1.0,
+          -3.1
+        ],
+        [
+          -1.0,
+          -2.9
+        ]
+      ],
+      "hi": -2.9,
+      "length_m": 0.2,
+      "lo": -3.1,
+      "n": [
+        -1.0,
+        0.0
+      ],
+      "name": "maze_h2-x",
+      "source": "maze_h2.west",
+      "tag": "cap",
+      "v": -1.0
+    },
+    "maze_h2-y": {
+      "ax": "y",
+      "axis": 3,
+      "ends": [
+        [
+          -1.0,
+          -3.1
+        ],
+        [
+          6.0,
+          -3.1
+        ]
+      ],
+      "hi": 6.0,
+      "length_m": 7.0,
+      "lo": -1.0,
+      "n": [
+        0.0,
+        -1.0
+      ],
+      "name": "maze_h2-y",
+      "source": "maze_h2.south",
+      "tag": "long",
+      "v": -3.1
+    },
+    "maze_v1+x": {
+      "ax": "x",
+      "axis": 0,
+      "ends": [
+        [
+          -3.9,
+          -4.0
+        ],
+        [
+          -3.9,
+          1.0
+        ]
+      ],
+      "hi": 1.0,
+      "length_m": 5.0,
+      "lo": -4.0,
+      "n": [
+        1.0,
+        0.0
+      ],
+      "name": "maze_v1+x",
+      "source": "maze_v1.east",
+      "tag": "long",
+      "v": -3.9
+    },
+    "maze_v1+y": {
+      "ax": "y",
+      "axis": 2,
+      "ends": [
+        [
+          -4.1,
+          1.0
+        ],
+        [
+          -3.9,
+          1.0
+        ]
+      ],
+      "hi": -3.9,
+      "length_m": 0.2,
+      "lo": -4.1,
+      "n": [
+        0.0,
+        1.0
+      ],
+      "name": "maze_v1+y",
+      "source": "maze_v1.north",
+      "tag": "cap",
+      "v": 1.0
+    },
+    "maze_v1-x": {
+      "ax": "x",
+      "axis": 1,
+      "ends": [
+        [
+          -4.1,
+          -4.0
+        ],
+        [
+          -4.1,
+          1.0
+        ]
+      ],
+      "hi": 1.0,
+      "length_m": 5.0,
+      "lo": -4.0,
+      "n": [
+        -1.0,
+        0.0
+      ],
+      "name": "maze_v1-x",
+      "source": "maze_v1.west",
+      "tag": "long",
+      "v": -4.1
+    },
+    "maze_v1-y": {
+      "ax": "y",
+      "axis": 3,
+      "ends": [
+        [
+          -4.1,
+          -4.0
+        ],
+        [
+          -3.9,
+          -4.0
+        ]
+      ],
+      "hi": -3.9,
+      "length_m": 0.2,
+      "lo": -4.1,
+      "n": [
+        0.0,
+        -1.0
+      ],
+      "name": "maze_v1-y",
+      "source": "maze_v1.south",
+      "tag": "cap",
+      "v": -4.0
+    },
+    "maze_v2+x": {
+      "ax": "x",
+      "axis": 0,
+      "ends": [
+        [
+          4.1,
+          -1.0
+        ],
+        [
+          4.1,
+          4.0
+        ]
+      ],
+      "hi": 4.0,
+      "length_m": 5.0,
+      "lo": -1.0,
+      "n": [
+        1.0,
+        0.0
+      ],
+      "name": "maze_v2+x",
+      "source": "maze_v2.east",
+      "tag": "long",
+      "v": 4.1
+    },
+    "maze_v2+y": {
+      "ax": "y",
+      "axis": 2,
+      "ends": [
+        [
+          3.9,
+          4.0
+        ],
+        [
+          4.1,
+          4.0
+        ]
+      ],
+      "hi": 4.1,
+      "length_m": 0.2,
+      "lo": 3.9,
+      "n": [
+        0.0,
+        1.0
+      ],
+      "name": "maze_v2+y",
+      "source": "maze_v2.north",
+      "tag": "cap",
+      "v": 4.0
+    },
+    "maze_v2-x": {
+      "ax": "x",
+      "axis": 1,
+      "ends": [
+        [
+          3.9,
+          -1.0
+        ],
+        [
+          3.9,
+          4.0
+        ]
+      ],
+      "hi": 4.0,
+      "length_m": 5.0,
+      "lo": -1.0,
+      "n": [
+        -1.0,
+        0.0
+      ],
+      "name": "maze_v2-x",
+      "source": "maze_v2.west",
+      "tag": "long",
+      "v": 3.9
+    },
+    "maze_v2-y": {
+      "ax": "y",
+      "axis": 3,
+      "ends": [
+        [
+          3.9,
+          -1.0
+        ],
+        [
+          4.1,
+          -1.0
+        ]
+      ],
+      "hi": 4.1,
+      "length_m": 0.2,
+      "lo": 3.9,
+      "n": [
+        0.0,
+        -1.0
+      ],
+      "name": "maze_v2-y",
+      "source": "maze_v2.south",
+      "tag": "cap",
+      "v": -1.0
+    }
+  },
+  "facing_pairs": [
+    {
+      "bearing_deg": 0.0,
+      "gap_m": 19.9,
+      "i": "E",
+      "j": "W",
+      "n_ij": 118,
+      "n_ji": 118,
+      "offset_m": 0.0,
+      "overlap_m": 19.9,
+      "width_m": 11.8
+    },
+    {
+      "bearing_deg": -6.181226,
+      "gap_m": 13.85,
+      "i": "E",
+      "j": "maze_v1+x",
+      "n_ij": 27,
+      "n_ji": 28,
+      "offset_m": -1.5,
+      "overlap_m": 5.0,
+      "width_m": 2.75
+    },
+    {
+      "bearing_deg": 14.381395,
+      "gap_m": 5.85,
+      "i": "E",
+      "j": "maze_v2+x",
+      "n_ij": 51,
+      "n_ji": 50,
+      "offset_m": 1.5,
+      "overlap_m": 5.0,
+      "width_m": 5.05
+    },
+    {
+      "bearing_deg": 0.0,
+      "gap_m": 19.9,
+      "i": "N",
+      "j": "S",
+      "n_ij": 78,
+      "n_ji": 78,
+      "offset_m": 0.0,
+      "overlap_m": 19.9,
+      "width_m": 7.8
+    },
+    {
+      "bearing_deg": 20.050237,
+      "gap_m": 6.85,
+      "i": "N",
+      "j": "maze_h1+y",
+      "n_ij": 71,
+      "n_ji": 70,
+      "offset_m": 2.5,
+      "overlap_m": 7.0,
+      "width_m": 7.05
+    },
+    {
+      "bearing_deg": -11.009508,
+      "gap_m": 12.85,
+      "i": "N",
+      "j": "maze_h2+y",
+      "n_ij": 47,
+      "n_ji": 48,
+      "offset_m": -2.5,
+      "overlap_m": 7.0,
+      "width_m": 4.75
+    },
+    {
+      "bearing_deg": -11.009508,
+      "gap_m": 12.85,
+      "i": "S",
+      "j": "maze_h1-y",
+      "n_ij": 47,
+      "n_ji": 48,
+      "offset_m": -2.5,
+      "overlap_m": 7.0,
+      "width_m": 4.75
+    },
+    {
+      "bearing_deg": 20.050237,
+      "gap_m": 6.85,
+      "i": "S",
+      "j": "maze_h2-y",
+      "n_ij": 71,
+      "n_ji": 70,
+      "offset_m": 2.5,
+      "overlap_m": 7.0,
+      "width_m": 7.05
+    },
+    {
+      "bearing_deg": 14.381395,
+      "gap_m": 5.85,
+      "i": "W",
+      "j": "maze_v1-x",
+      "n_ij": 51,
+      "n_ji": 50,
+      "offset_m": 1.5,
+      "overlap_m": 5.0,
+      "width_m": 5.05
+    },
+    {
+      "bearing_deg": -6.181226,
+      "gap_m": 13.85,
+      "i": "W",
+      "j": "maze_v2-x",
+      "n_ij": 27,
+      "n_ji": 28,
+      "offset_m": -1.5,
+      "overlap_m": 5.0,
+      "width_m": 2.75
+    },
+    {
+      "bearing_deg": -40.763605,
+      "gap_m": 5.8,
+      "i": "maze_h1-y",
+      "j": "maze_h2+y",
+      "n_ij": 20,
+      "n_ji": 20,
+      "offset_m": -5.0,
+      "overlap_m": 2.0,
+      "width_m": 2.0
+    },
+    {
+      "bearing_deg": -21.037511,
+      "gap_m": 7.8,
+      "i": "maze_v1+x",
+      "j": "maze_v2-x",
+      "n_ij": 20,
+      "n_ji": 20,
+      "offset_m": -3.0,
+      "overlap_m": 2.0,
+      "width_m": 2.0
+    }
+  ],
+  "gw_box_face_totals": {
+    "faces": 32,
+    "inward_faces": 12,
+    "inward_length_m": 128.8,
+    "length_m": 212.0,
+    "long_faces": 16,
+    "long_length_m": 209.6
+  },
+  "l_min": 0.5,
+  "min_same_facing_gap": [
+    6.0,
+    "maze_h1+y",
+    "maze_h2+y"
+  ],
+  "narrowest_gap": [
+    1.9,
+    "maze_h1",
+    "maze_v1"
+  ],
+  "outside_corners": [
+    {
+      "end": 0,
+      "faces": [
+        "maze_h1-y",
+        "maze_h1-x"
+      ],
+      "p": [
+        -6.0,
+        2.9
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_h1+y",
+        "maze_h1-x"
+      ],
+      "p": [
+        -6.0,
+        3.1
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_h1-y",
+        "maze_h1+x"
+      ],
+      "p": [
+        1.0,
+        2.9
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_h1+y",
+        "maze_h1+x"
+      ],
+      "p": [
+        1.0,
+        3.1
+      ],
+      "slab": "maze_h1"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_h2-y",
+        "maze_h2-x"
+      ],
+      "p": [
+        -1.0,
+        -3.1
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_h2+y",
+        "maze_h2-x"
+      ],
+      "p": [
+        -1.0,
+        -2.9
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_h2-y",
+        "maze_h2+x"
+      ],
+      "p": [
+        6.0,
+        -3.1
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_h2+y",
+        "maze_h2+x"
+      ],
+      "p": [
+        6.0,
+        -2.9
+      ],
+      "slab": "maze_h2"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_v1-x",
+        "maze_v1-y"
+      ],
+      "p": [
+        -4.1,
+        -4.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_v1+x",
+        "maze_v1-y"
+      ],
+      "p": [
+        -3.9,
+        -4.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_v1-x",
+        "maze_v1+y"
+      ],
+      "p": [
+        -4.1,
+        1.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_v1+x",
+        "maze_v1+y"
+      ],
+      "p": [
+        -3.9,
+        1.0
+      ],
+      "slab": "maze_v1"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_v2-x",
+        "maze_v2-y"
+      ],
+      "p": [
+        3.9,
+        -1.0
+      ],
+      "slab": "maze_v2"
+    },
+    {
+      "end": 0,
+      "faces": [
+        "maze_v2+x",
+        "maze_v2-y"
+      ],
+      "p": [
+        4.1,
+        -1.0
+      ],
+      "slab": "maze_v2"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_v2-x",
+        "maze_v2+y"
+      ],
+      "p": [
+        3.9,
+        4.0
+      ],
+      "slab": "maze_v2"
+    },
+    {
+      "end": 1,
+      "faces": [
+        "maze_v2+x",
+        "maze_v2+y"
+      ],
+      "p": [
+        4.1,
+        4.0
+      ],
+      "slab": "maze_v2"
+    }
+  ],
+  "rho": 0.1,
+  "sdf_sha256": "7416c531b3740b490136d4e9d75884b4d87083bab9778a2e5a1b77ed351dd841",
+  "seed": null,
+  "slabs": [
+    {
+      "cap_faces": [
+        "maze_h1-x",
+        "maze_h1+x"
+      ],
+      "ends": [
+        -6.0,
+        1.0
+      ],
+      "faces": [
+        "maze_h1-y",
+        "maze_h1+y"
+      ],
+      "horiz": true,
+      "name": "maze_h1",
+      "outside": [
+        [
+          [
+            -6.0,
+            2.9
+          ],
+          [
+            -6.0,
+            3.1
+          ]
+        ],
+        [
+          [
+            1.0,
+            2.9
+          ],
+          [
+            1.0,
+            3.1
+          ]
+        ]
+      ]
+    },
+    {
+      "cap_faces": [
+        "maze_h2-x",
+        "maze_h2+x"
+      ],
+      "ends": [
+        -1.0,
+        6.0
+      ],
+      "faces": [
+        "maze_h2-y",
+        "maze_h2+y"
+      ],
+      "horiz": true,
+      "name": "maze_h2",
+      "outside": [
+        [
+          [
+            -1.0,
+            -3.1
+          ],
+          [
+            -1.0,
+            -2.9
+          ]
+        ],
+        [
+          [
+            6.0,
+            -3.1
+          ],
+          [
+            6.0,
+            -2.9
+          ]
+        ]
+      ]
+    },
+    {
+      "cap_faces": [
+        "maze_v1-y",
+        "maze_v1+y"
+      ],
+      "ends": [
+        -4.0,
+        1.0
+      ],
+      "faces": [
+        "maze_v1-x",
+        "maze_v1+x"
+      ],
+      "horiz": false,
+      "name": "maze_v1",
+      "outside": [
+        [
+          [
+            -4.1,
+            -4.0
+          ],
+          [
+            -3.9,
+            -4.0
+          ]
+        ],
+        [
+          [
+            -4.1,
+            1.0
+          ],
+          [
+            -3.9,
+            1.0
+          ]
+        ]
+      ]
+    },
+    {
+      "cap_faces": [
+        "maze_v2-y",
+        "maze_v2+y"
+      ],
+      "ends": [
+        -1.0,
+        4.0
+      ],
+      "faces": [
+        "maze_v2-x",
+        "maze_v2+x"
+      ],
+      "horiz": false,
+      "name": "maze_v2",
+      "outside": [
+        [
+          [
+            3.9,
+            -1.0
+          ],
+          [
+            4.1,
+            -1.0
+          ]
+        ],
+        [
+          [
+            3.9,
+            4.0
+          ],
+          [
+            4.1,
+            4.0
+          ]
+        ]
+      ]
+    }
+  ],
+  "spawns": [
+    [
+      0.86,
+      0.28,
+      0.0
+    ],
+    [
+      0.0,
+      0.9,
+      0.0
+    ],
+    [
+      -0.86,
+      0.28,
+      0.0
+    ],
+    [
+      -0.53,
+      -0.73,
+      0.0
+    ],
+    [
+      0.53,
+      -0.73,
+      0.0
+    ]
+  ],
+  "walls": [
+    {
+      "centre": [
+        0.0,
+        10.0,
+        0.15
+      ],
+      "footprint": [
+        -10.1,
+        10.1,
+        9.95,
+        10.05
+      ],
+      "kind": "boundary",
+      "name": "wall_north",
+      "size": [
+        20.2,
+        0.1,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        0.0,
+        -10.0,
+        0.15
+      ],
+      "footprint": [
+        -10.1,
+        10.1,
+        -10.05,
+        -9.95
+      ],
+      "kind": "boundary",
+      "name": "wall_south",
+      "size": [
+        20.2,
+        0.1,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        10.0,
+        0.0,
+        0.15
+      ],
+      "footprint": [
+        9.95,
+        10.05,
+        -10.1,
+        10.1
+      ],
+      "kind": "boundary",
+      "name": "wall_east",
+      "size": [
+        0.1,
+        20.2,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        -10.0,
+        0.0,
+        0.15
+      ],
+      "footprint": [
+        -10.05,
+        -9.95,
+        -10.1,
+        10.1
+      ],
+      "kind": "boundary",
+      "name": "wall_west",
+      "size": [
+        0.1,
+        20.2,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        -2.5,
+        3.0,
+        0.15
+      ],
+      "footprint": [
+        -6.0,
+        1.0,
+        2.9,
+        3.1
+      ],
+      "kind": "slab",
+      "name": "maze_h1",
+      "size": [
+        7.0,
+        0.2,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        2.5,
+        -3.0,
+        0.15
+      ],
+      "footprint": [
+        -1.0,
+        6.0,
+        -3.1,
+        -2.9
+      ],
+      "kind": "slab",
+      "name": "maze_h2",
+      "size": [
+        7.0,
+        0.2,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        -4.0,
+        -1.5,
+        0.15
+      ],
+      "footprint": [
+        -4.1,
+        -3.9,
+        -4.0,
+        1.0
+      ],
+      "kind": "slab",
+      "name": "maze_v1",
+      "size": [
+        0.2,
+        5.0,
+        0.3
+      ],
+      "yaw": 0.0
+    },
+    {
+      "centre": [
+        4.0,
+        1.5,
+        0.15
+      ],
+      "footprint": [
+        3.9,
+        4.1,
+        -1.0,
+        4.0
+      ],
+      "kind": "slab",
+      "name": "maze_v2",
+      "size": [
+        0.2,
+        5.0,
+        0.3
+      ],
+      "yaw": 0.0
+    }
+  ]
+}

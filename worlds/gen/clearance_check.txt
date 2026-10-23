@@ -1,0 +1,45 @@
+clearance_check.txt
+The clearance check of SPEC_b3 section 3.3, written by
+experiments/gen/room_gen.py (SPEC_b3_step1 v1.1: sections 1.2, 1.9
+and 1.10; section 4 items 5 and 16).
+
+generator commit      5a19f49502b8eb317935be2685568413a1efc5df
+clearance_check.tsv   sha256 c44eced3f1271865cdf7a44bac94bdf0250a6639b5f0bfe1778a467157956b94
+                      2000 lines after the header, one per room
+robot_radius          0.11 m, nav2_robot0.yaml:167, read through graph_walls
+                      from all five NAV files, which agree
+seeds                 0-999 at each clearance
+duplicate pool        each clearance its own: every kept room with a lower
+                      seed at that clearance, plus room_knowledge
+hashes                from the bytes the generator would write, in memory;
+                      no room file is written
+
+                                              1.0 m      2.0 m
+seeds                                          1000       1000
+kept                                           1000       1000
+dropped                                           0          0
+  draw limit                                      0          0
+  unreachable                                     0          0
+  duplicate                                       0          0
+dropped, share of seeds                      0.00 %     0.00 %
+drawn with 2 slabs                              222        222
+drawn with 3 slabs                              192        192
+drawn with 4 slabs                              213        213
+drawn with 5 slabs                              181        181
+drawn with 6 slabs                              192        192
+kept with 2 slabs                               222        222
+kept with 3 slabs                               192        192
+kept with 4 slabs                               213        213
+kept with 5 slabs                               181        181
+kept with 6 slabs                               192        192
+slab length inside the central 10 m (m)    7783.560   6315.055
+slab length (m)                           23491.080  23467.680
+central share                              0.331341   0.269096
+
+Rule (SPEC_b3 section 3.3): 2.0 m, unless in the 2.0 m run
+  more than 10 % of seeds are dropped               no   0 of 1000
+  a slab count (2-6) keeps fewer than 150 rooms     no   fewest 181, with 5 slabs
+  the central share is under half the 1.0 m run's   no   0.269096 against half of 0.331341, 0.165671
+then 1.0 m.
+
+verdict               2.0 m
