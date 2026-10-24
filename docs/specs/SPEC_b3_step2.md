@@ -1,6 +1,6 @@
-# SPEC B3 step 2 — corpus runner, coverage check, trial (v1, registered 24 Oct 2026)
+# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.1, registered 24 Oct 2026)
 
-Status: **v1, registered 24 Oct 2026**, by the commit that adds this file. The rulings of
+Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026). The rulings of
 §1 and the tests of §3 are fixed from this commit. §4's items are open; item 3, SJ and EJ
 in a generated room, is closed by an amendment before step 3.
 
@@ -588,3 +588,60 @@ X1–X17 were ruled on 24 Oct 2026 and are applied where cited: X1 in §1.1 and 
 §1.4 and §1.6, X9 in §1.3, X10 in §1.2, X11–X13 in §1.1 and §3, X14–X17 in §1.1, §2 and
 §3. None is open. The judges' rulings are gathered under §4 item 3, with the one conflict
 found while applying X14–X17.
+
+## Amendment 1 (24 Oct 2026): item (b)
+
+Source: experiments/logs/splice/step2_b_plan.md (219 lines, sha256
+261d955f...cbd54), the read-only plan for item (b), cited as P§n. Ruled in chat.
+
+1.1 Interface. CRB, FWT, GW, RH and BOF take one option, --world-path <file.sdf>
+    (world= in Python). The truth file is the file beside it with the same stem
+    and .truth.json, as RG writes them. There is no truth option.
+1.2 No --world-path: today's code and output, byte for byte. The one edit is that
+    --spawn-rev defaults to None and then to today's value. Any other value,
+    knowledge_world.sdf included, loads the pair or refuses with exit 2 and a line
+    starting "REFUSED:", before any bag, map or output is opened. (Closes P§6.4.)
+1.3 The pair refuses, exit 2, when: the world file is missing or not .sdf; the
+    truth file is missing, unreadable, or lacks walls, spawns or sdf_sha256 (for
+    GW also gw_box_face_totals); the world's sha256 is not the recorded
+    sdf_sha256; there are not five spawns, or a spawn yaw is not 0; or the truth
+    walls differ from BO's parse of the world in names, order, or any footprint
+    coordinate by more than 1e-9 m. --spawn-rev given with --world-path refuses.
+1.4 Walls and spawns come from the truth file (S2:306-307, S1:93); the world file
+    is read only for 1.3's checks. (Closes P§6.2b.) FWT keeps its --bag spawn
+    check; its self-check is skipped and recorded as skipped (SPEC_b3.md:170).
+1.5 X6 gate. Each tool's equality check compares a run with room_knowledge's pair
+    against a run without --world-path, both made by the check at the same commit:
+    equal in every field but the provenance fields the check names. Stored B2
+    outputs are a second comparison. Where they postdate the tool's last commit
+    (CRB's five logs, FWT's 18 JSONs), the run without --world-path must equal
+    them, apart from time stamps and the file names that carry them. Where they
+    predate later commits to the tool (GW's 4 Oct validation, RH's 23-26 Sep
+    logs), differences are listed with those commits and not gated; but RH's
+    verdicts without --world-path must match RDM:497-505, or the check stops for
+    chat. FWT's two missing cut60 references (k0, k2) rest on the same-commit
+    comparison alone. (Closes P§6.1, P§6.2a, P§6.3.)
+1.6 Unit tests go in ros2_ws/src/nsk_swarm/test/ (S2:535). The slow runs on B2
+    data go in one check script, experiments/corpus/stage_equiv.py, run by Ali,
+    as item (a)'s k0_rebuild_check.py was; its compare functions are unit-tested.
+    Its outputs go under experiments/logs/b3test/ and overwrite nothing.
+    (Closes P§6.10.)
+1.7 RD's parts on GW's path read no world (S2:217-218) and gain no world input.
+    GW's and RD's prefix and folder parameters move to item (d), where the graph
+    driver first needs them. (Closes P§6.5.)
+1.8 BOF joins item (b): an optional --world-path, passed to CRB in place of
+    --spawn-rev, with both files' paths and sha256s in BOF's record. Without it,
+    BOF's argv is today's. (Closes P§6.7.)
+1.9 X10's list gains BO's own CLI, DW and
+    experiments/slam/rewrite_odom_from_truth.py. A tool whose inputs are all fixed
+    paths cannot receive a corpus input and needs no check. X10's wiring is one
+    commit, b5, which needs only b1. (Closes P§6.6, P§6.8.)
+1.10 BAT stays unchanged (S2:404). Its comment at lines 906-908 has been stale
+    since ROM's grace became 60 s at 0d110f3. (Closes P§6.9.)
+1.11 Addition. A tool that takes --world-path refuses, exit 2, any corpus input (a
+    file, folder or stem whose name starts b3_, or a path under
+    experiments/logs/b3/) given without --world-path, so a manual rerun cannot
+    judge a generated room against the knowledge world's walls.
+
+Commit order for item (b): this amendment; b1 BO; b2 CRB, FWT, BOF (with BOF's
+preflight test, P§8); b3 GW; b4 RH; b5 X10.
