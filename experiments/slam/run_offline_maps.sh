@@ -275,9 +275,11 @@ is_registered_process() {
 # through a SIGINT to its whole process group and only died on the SIGKILL below.
 # SIGTERM is not special-cased that way and reaches all of them.
 #
-# SIGKILL 10 s later for anything that wanted longer. Nothing here needs a
-# graceful exit: the map is already written by save_map.py before slam_toolbox is
-# stopped, and the relay is a stateless republisher.
+# SIGKILL 60 s later (120 polls of 0.5 s) for anything that wanted longer.
+# Nothing here needs a graceful exit: the map is already written by save_map.py
+# before slam_toolbox is stopped, and the relay is a stateless republisher. The
+# grace was 10 s until SPEC_b3_step2 §1.9 (D19): B2's builds SIGKILLed a relay
+# three times and slam_toolbox once at 10 s, and a SIGKILL now fails the build.
 stop_pids() {
   local pid kid victims=() live=() tops=()
   # A node is both registered in its own right and reachable as a descendant of
@@ -303,7 +305,7 @@ stop_pids() {
     echo "      stopping $pid: $(pid_cmd "$pid" | cut -c1-70)"
     kill -TERM "$pid" 2>/dev/null
   done
-  for _ in $(seq 1 20); do
+  for _ in $(seq 1 120); do
     live=()
     for pid in "${victims[@]}"; do alive "$pid" && live+=("$pid"); done
     (( ${#live[@]} )) || break
