@@ -21,17 +21,25 @@ world_walls(), dist_to_nearest_wall() -- can be imported from a plain venv with
 no ROS on the path. They are the definition of "on a known wall" for this
 project, and a caller that reimplemented them would produce numbers that could
 not be compared against the ones this script reports.
+
+load_room() and the rest of step 6b read a generated room's world and truth
+pair for the tools that take --world-path (SPEC_b3_step2 v1.1, amendment 1).
+They need no ROS either.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import csv
+import hashlib
+import json
 import math
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple, NoReturn
 
 import numpy as np
 
@@ -469,7 +477,7 @@ def path_lengths(odom):
 
 # ──────────────────────── step 6: validation gate ───────────────────────────
 
-def world_walls_named():
+def world_walls_named(sdf: Path | None = None):
     """(model name, (x0, x1, y0, y1)) for every box model in the world.
 
     The parse world_walls() is built on, kept separate only because some
@@ -481,11 +489,17 @@ def world_walls_named():
 
     The ground plane uses <plane> rather than <box> and carries no <pose>, so
     requiring both naturally excludes it.
-    """
-    if not WORLD_SDF.is_file():
-        die(f'world SDF not found, cannot validate spawn poses: {WORLD_SDF}')
 
-    text = WORLD_SDF.read_text()
+    `sdf` names another world file: a generated room's, which load_room()
+    checks against its truth file. A problem with it is refused at exit 2.
+    None, the default and every other caller's, reads WORLD_SDF as before.
+    """
+    path = WORLD_SDF if sdf is None else Path(sdf)
+    fail = die if sdf is None else refuse
+    if not path.is_file():
+        fail(f'world SDF not found, cannot validate spawn poses: {path}')
+
+    text = path.read_text()
     walls = []
     for model in re.finditer(r'<model name="([^"]+)">(.*?)</model>', text, re.S):
         body = model.group(2)
@@ -499,7 +513,7 @@ def world_walls_named():
                       (px - sx / 2, px + sx / 2, py - sy / 2, py + sy / 2)))
 
     if not walls:
-        die(f'parsed no box models from {WORLD_SDF}; cannot validate spawn poses')
+        fail(f'parsed no box models from {path}; cannot validate spawn poses')
     return walls
 
 
@@ -535,6 +549,235 @@ def validate_against_world(points):
         hits += on
         total += len(d)
     return per_robot, hits / total
+
+
+# ───────────── step 6b: a generated room's world and truth pair ─────────────
+#
+# SPEC_b3_step2 v1.1, amendment 1, rulings 1.1-1.4 and 1.11. A tool given
+# --world-path reads the room's walls and spawns from the truth file beside
+# the world file, and refuses, at exit 2, a pair that does not hold together.
+# Without --world-path nothing here runs, and every function above keeps
+# today's behaviour: world_walls_named() reads WORLD_SDF and
+# resolve_spawn_poses() the launch file at a git rev.
+
+TRUTH_SUFFIX = '.truth.json'      # room_gen.write_room writes the pair (RG:800-801)
+REFUSE_EXIT = 2                   # ruling 1.2
+ROOM_TOL = 1e-9                   # m, and rad for a spawn yaw (S1 C2; S1 §4 item 10)
+TRUTH_KEYS = ('walls', 'spawns', 'sdf_sha256')                  # ruling 1.3
+B3_PREFIX = 'b3_'                 # every corpus run name (S2 §1.2, X5)
+B3_LOGS = REPO_ROOT / 'experiments' / 'logs' / 'b3'             # where REC writes them
+
+
+def refuse(msg: str) -> NoReturn:
+    """Refuse an input at exit 2, before anything is opened (ruling 1.2).
+
+    Its own code, apart from die()'s 1, so a refused input cannot be read as a
+    failed check. The line starts "REFUSED:".
+    """
+    print(f'REFUSED: {msg}', file=sys.stderr)
+    sys.exit(REFUSE_EXIT)
+
+
+def _repo_rel(p: Path) -> str:
+    try:
+        return str(Path(p).resolve().relative_to(REPO_ROOT))
+    except ValueError:
+        return str(p)
+
+
+def truth_path_for(world) -> Path:
+    """The truth file beside a world file: <stem>.sdf -> <stem>.truth.json."""
+    world = Path(world)
+    if world.suffix != '.sdf':
+        refuse(f'{world}: a world path names an .sdf file')
+    return world.with_name(world.stem + TRUTH_SUFFIX)
+
+
+class Room(NamedTuple):
+    """A generated room's pair, as load_room() read and checked it."""
+    world: Path
+    world_sha256: str
+    truth: Path
+    truth_sha256: str
+    walls: list[tuple[str, tuple[float, float, float, float]]]   # truth file's, file order
+    spawns: list[tuple[float, float]]                              # truth file's, robot order
+    data: dict                                                     # the whole truth file
+
+    def rects(self) -> list[tuple[float, float, float, float]]:
+        """The walls as world_walls() gives them: rectangles, no names."""
+        return [rect for _name, rect in self.walls]
+
+    def source(self) -> str:
+        """What a record says the walls and spawns came from."""
+        return (f'truth file {_repo_rel(self.truth)} '
+                f'(sha256 {self.truth_sha256[:12]}…)')
+
+
+def _is_number(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
+def _truth_walls(truth: Path, walls) -> list:
+    """The truth file's walls as (name, (x0, x1, y0, y1)), or refuse (R3)."""
+    if not isinstance(walls, list):
+        refuse(f'{truth} is not a truth file: walls is not a list')
+    out = []
+    for i, w in enumerate(walls):
+        fp = w.get('footprint') if isinstance(w, dict) else None
+        if (not isinstance(w, dict) or not isinstance(w.get('name'), str)
+                or not isinstance(fp, list) or len(fp) != 4
+                or not all(_is_number(v) for v in fp)):
+            refuse(f'{truth} is not a truth file: walls[{i}] is not a named '
+                   'footprint of four numbers')
+        out.append((w['name'], tuple(float(v) for v in fp)))
+    return out
+
+
+def _truth_spawns(truth: Path, spawns) -> list:
+    """The truth file's spawns as (x, y, yaw), or refuse (R3)."""
+    if not isinstance(spawns, list):
+        refuse(f'{truth} is not a truth file: spawns is not a list')
+    out = []
+    for k, s in enumerate(spawns):
+        if (not isinstance(s, list) or len(s) != 3
+                or not all(_is_number(v) for v in s)):
+            refuse(f'{truth} is not a truth file: spawns[{k}] is not '
+                   '[x, y, yaw]')
+        out.append(tuple(float(v) for v in s))
+    return out
+
+
+def load_room(world, require=()) -> Room:
+    """Read a generated room's world and truth pair, or refuse at exit 2.
+
+    Ruling 1.3's checks, in this order, before the caller opens anything:
+      R1 the world path names an existing .sdf file;
+      R2 its truth file, <stem>.truth.json beside it, exists;
+      R3 the truth file is JSON with walls, spawns and sdf_sha256, plus any
+         key in `require` (GW's gw_box_face_totals);
+      R4 the world file's sha256 is the truth file's sdf_sha256;
+      R5 five spawns, each yaw within ROOM_TOL of 0;
+      R6 the truth walls are BO's parse of the world file: the same names in
+         the same order, every footprint coordinate within ROOM_TOL.
+    Walls and spawns come from the truth file (ruling 1.4); the world file is
+    read only for R4 and R6.
+    """
+    world = Path(world)
+    truth = truth_path_for(world)                                   # R1
+    if not world.is_file():
+        refuse(f'world file not found: {world}')                    # R1
+    if not truth.is_file():
+        refuse(f'{world} has no truth file beside it: {truth} not found '
+               '(S1 §4 item 14)')                                   # R2
+
+    raw = truth.read_bytes()                                        # R3
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        refuse(f'{truth} is not a truth file: {exc}')
+    if not isinstance(data, dict):
+        refuse(f'{truth} is not a truth file: not a JSON object')
+    missing = [k for k in (*TRUTH_KEYS, *require) if k not in data]
+    if missing:
+        refuse(f'{truth} is not a truth file: missing keys {missing}')
+    walls = _truth_walls(truth, data['walls'])
+    spawns = _truth_spawns(truth, data['spawns'])
+
+    world_sha = hashlib.sha256(world.read_bytes()).hexdigest()      # R4
+    recorded = data['sdf_sha256']
+    if recorded != world_sha:
+        refuse(f'{truth} records sdf_sha256 {str(recorded)[:12]}…, but '
+               f"{world} hashes {world_sha[:12]}…: not this world's truth "
+               'file')
+
+    if len(spawns) != NUM_ROBOTS:                                   # R5
+        refuse(f'{truth}: {len(spawns)} spawns, need {NUM_ROBOTS}')
+    for k, (_x, _y, yaw) in enumerate(spawns):
+        if abs(yaw) > ROOM_TOL:
+            refuse(f'{truth}: robot_{k} spawn yaw {yaw!r} rad is not 0 '
+                   '(S1 §4 item 10)')
+
+    parsed = world_walls_named(world)                               # R6
+    names = [n for n, _ in walls]
+    parsed_names = [n for n, _ in parsed]
+    if names != parsed_names:
+        refuse(f"{truth}: walls {names} differ from {world}'s "
+               f'{parsed_names}')
+    for (name, fp), (_name, rect) in zip(walls, parsed):
+        d = max(abs(a - b) for a, b in zip(fp, rect))
+        if d > ROOM_TOL:
+            refuse(f"{truth}: {name} footprint differs from {world}'s by "
+                   f'{d:.3g} m (> {ROOM_TOL:g})')
+
+    return Room(world=world, world_sha256=world_sha, truth=truth,
+                truth_sha256=hashlib.sha256(raw).hexdigest(), walls=walls,
+                spawns=[(x, y) for x, y, _yaw in spawns], data=data)
+
+
+def add_world_argument(ap: argparse.ArgumentParser) -> None:
+    """--world-path, ruling 1.1's one option. Default None: the knowledge world."""
+    ap.add_argument('--world-path', dest='world_path', metavar='SDF',
+                    default=None,
+                    help="a generated room's world file; its truth file, "
+                         '<stem>.truth.json, must sit beside it. Without it '
+                         'the knowledge world is used, as before '
+                         '(SPEC_b3_step2 v1.1, amendment 1)')
+
+
+def is_corpus_input(x) -> bool:
+    """Ruling 1.11's test: a file, folder or stem whose name starts b3_, or a
+    path under experiments/logs/b3/.
+
+    Compared by path components, so b3test_ names and experiments/logs/b3test/
+    are not corpus inputs. A relative path is tried from the working directory
+    and from the repo root.
+    """
+    if x is None:
+        return False
+    p = Path(str(x))
+    if any(part.startswith(B3_PREFIX) for part in p.parts):
+        return True
+    b3 = B3_LOGS.resolve()
+    bases = [p] if p.is_absolute() else [Path.cwd() / p, REPO_ROOT / p]
+    for base in bases:
+        q = base.resolve()
+        if q == b3 or b3 in q.parents:
+            return True
+    return False
+
+
+def room_from_args(args, flags: dict, inputs=(), require=()) -> Room | None:
+    """The room a command line names, or None for the knowledge world.
+
+    `flags` maps each option that also sets spawns, e.g. {'--spawn-rev':
+    args.spawn_rev}, to its parsed value, None when not given. `inputs` are
+    the paths and stems the tool reads or writes.
+      - No --world-path: None, but a corpus input refuses (ruling 1.11).
+      - --world-path: any flag given refuses (ruling 1.3); else load_room().
+    Nothing in `args` is changed.
+    """
+    world = getattr(args, 'world_path', None)
+    if world is None:
+        for x in inputs:
+            if is_corpus_input(x):
+                refuse(f'{x} is a corpus input and needs --world-path '
+                       '(S2 v1.1 ruling 1.11)')
+        return None
+    given = [flag for flag, value in flags.items() if value is not None]
+    if given:
+        refuse(f"--world-path and {', '.join(given)} both given: in a "
+               'generated room the spawns come from the truth file '
+               '(S1:267-269)')
+    return load_room(world, require)
+
+
+def knowledge_world_only(tool: str, *inputs) -> None:
+    """X10: a knowledge-world tool refuses any corpus input (ruling 1.9)."""
+    for x in inputs:
+        if is_corpus_input(x):
+            refuse(f'{tool} is a knowledge-world tool and takes no corpus '
+                   f'input (S2 §1.2, X10): {x}')
 
 
 # ────────────────────────────── step 7: output ──────────────────────────────
