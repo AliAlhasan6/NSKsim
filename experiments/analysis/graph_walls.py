@@ -144,6 +144,22 @@ about this tool's own arithmetic fails (the SDF no longer giving 212.00 m and
 128.80 m; a YAML that does not describe its own PGM; occupied cells that are
 neither in a segment nor unclassified).
 
+A GENERATED ROOM
+----------------
+SPEC_b3_step2 v1.1, amendment 1, rulings 1.1-1.4 and 1.11. --world-path names a
+room's world file, and A8-A11 then read the room through the truth file beside
+it, as bag_overlap.load_room() checks the pair: its walls for the faces, its
+gw_box_face_totals in place of the six pre-registered numbers below, and its
+spawns for the registration. A pair that does not hold together, a room whose
+walls do not give its own totals, --spawn-rev beside --world-path, and a corpus
+input (a b3_ map stem, or a maps or out folder that is or lies under a b3_ one
+or experiments/logs/b3/) without --world-path are all refused at exit 2, before
+any map, bag or output is opened. The graph JSONs read no world and do not
+change; the validation file records spawn_rev null and a room block naming both
+files and their sha256s. Without --world-path nothing changes: the knowledge
+world's SDF, DOT_POSES at --spawn-rev (08617b2 when not given), and the same
+output, line for line and key for key.
+
 IMPORTS
 -------
 numpy, PyYAML and trinary_map at module scope, nothing else -- so this file and
@@ -151,7 +167,8 @@ its test suite keep collecting in CI's ros:jazzy container, which has no scipy,
 no PIL and no ROS. bag_overlap (the SDF and the spawn table), robot_divergence
 (the registration) and fit_world_transform (the map->odom logs) are imported
 INSIDE the validation functions: they shell out to git and read the world, and
-the extractor must need neither.
+the extractor must need neither. main() also imports bag_overlap's room
+functions for --world-path; they read only the two files it names.
 
     python3 experiments/analysis/graph_walls.py
     python3 experiments/analysis/graph_walls.py --map b2maps_k0_cut60_robot0 \
@@ -302,6 +319,11 @@ SDF_LONG_LENGTH_M = 209.60
 SDF_INWARD_FACES = 12
 SDF_INWARD_LENGTH_M = 128.80
 SDF_LENGTH_TOL_M = 1e-6
+
+# A generated room's own six numbers, in the order above, as the truth file's
+# gw_box_face_totals names them (S1:87).
+ROOM_TOTAL_KEYS = ('faces', 'length_m', 'long_faces', 'long_length_m',
+                   'inward_faces', 'inward_length_m')
 
 # (drow, dcol, nx, ny, name). The order fixes the element order, which fixes
 # every tie-break downstream, which is what A7 pins.
@@ -2120,7 +2142,26 @@ def obs_summary_line(graph: dict) -> str:
 # the extractor only. They are the one place world truth enters this tool, and no
 # later tool may read their outputs." Hence the separate output file.
 
-def sdf_wall_faces(l_min: float) -> dict:
+def room_face_totals(room) -> tuple:
+    """A room's six totals, in SDF_FACES_TOTAL ... SDF_INWARD_LENGTH_M's order,
+    from its truth file's gw_box_face_totals, or a refusal at exit 2."""
+    from bag_overlap import refuse                   # ROS-free, function-scoped
+
+    totals = room.data.get('gw_box_face_totals')
+    if not isinstance(totals, dict):
+        refuse(f'{room.truth} is not a truth file: gw_box_face_totals is not '
+               'an object')
+    bad = [key for key in ROOM_TOTAL_KEYS
+           if isinstance(totals.get(key), bool)
+           or not isinstance(totals.get(key), (int, float))
+           or not math.isfinite(totals[key])]
+    if bad:
+        refuse(f'{room.truth} is not a truth file: gw_box_face_totals has no '
+               f'number for {bad}')
+    return tuple(totals[key] for key in ROOM_TOTAL_KEYS)
+
+
+def sdf_wall_faces(l_min: float, room=None) -> dict:
     """The world's faces, oriented, with the pre-registered lengths re-derived.
 
     32 faces of 212.00 m; 16 of them (the end caps, 0.1 m and 0.2 m) fall below
@@ -2136,13 +2177,30 @@ def sdf_wall_faces(l_min: float) -> dict:
     denominator (§11 P5): the length of inward face that is not an exposed
     surface of the union of the eight boxes, because it runs into a perpendicular
     slab at a corner or lies outside the arena.
+
+    `room` is a generated room's pair, as bag_overlap.load_room() returns it
+    (SPEC_b3_step2 v1.1, amendment 1): its truth file's walls stand in for the
+    SDF's, and its gw_box_face_totals for the six numbers above, so the same
+    check asks whether the room's walls give the room's own totals. A room
+    that fails it is refused at exit 2. None, the default and every other
+    caller's, the judges included, reads the knowledge world and checks the
+    pre-registered numbers, exactly as before.
     """
     from bag_overlap import world_walls_named        # ROS-free, function-scoped
 
-    rects = world_walls_named()
+    if room is None:
+        rects = world_walls_named()
+    else:
+        from bag_overlap import refuse               # ROS-free, function-scoped
+        rects = list(room.walls)
+        room_totals = room_face_totals(room)
     by_name = dict(rects)
     boundary = [n for n in by_name if n.startswith('wall_')]
     if len(boundary) != 4:
+        if room is not None:
+            refuse(f'{room.truth}: expected four wall_* boundary walls, found '
+                   f'{sorted(boundary)}. A9\'s denominator is defined in terms '
+                   'of them.')
         die(f'expected four wall_* boundary models in the SDF, found '
             f'{sorted(boundary)}. A9\'s denominator is defined in terms of them.')
 
@@ -2180,10 +2238,18 @@ def sdf_wall_faces(l_min: float) -> dict:
               len(inward), sum(f['length'] for f in inward))
     want = (SDF_FACES_TOTAL, SDF_LENGTH_TOTAL_M, SDF_LONG_FACES,
             SDF_LONG_LENGTH_M, SDF_INWARD_FACES, SDF_INWARD_LENGTH_M)
-    for got, exp, what in zip(totals, want,
-                              ('faces', 'total m', 'long faces', 'long m',
-                               'inward faces', 'inward m')):
+    if room is not None:
+        want = room_totals
+    for got, exp, what, key in zip(totals, want,
+                                   ('faces', 'total m', 'long faces', 'long m',
+                                    'inward faces', 'inward m'),
+                                   ROOM_TOTAL_KEYS):
         if abs(got - exp) > SDF_LENGTH_TOL_M:
+            if room is not None:
+                refuse(f'{room.truth}: its walls give {what} = {got}, but its '
+                       f'gw_box_face_totals records {key} {exp}. A9 is stated '
+                       'in terms of those numbers, so they do not describe '
+                       'this room.')
             die(f'the world SDF gives {what} = {got}, not the pre-registered '
                 f'{exp}. §1 and A9 are stated in terms of those numbers, so '
                 'they no longer describe this world.')
@@ -2771,7 +2837,22 @@ def print_validation(rows: dict, world: dict, samples: dict,
     }
 
 
+def validation_with_room(validation: dict, room) -> dict:
+    """The validation record with the room block placed after spawn_rev, as
+    fit_world_transform places its own. Only in a room: without --world-path
+    the record keeps today's keys, no more."""
+    from fit_world_transform import room_record      # numpy/yaml only
+
+    items = list(validation.items())
+    at = [key for key, _ in items].index('spawn_rev') + 1
+    return dict(items[:at] + [('room', room_record(room))] + items[at:])
+
+
 def main() -> int:
+    # The room functions read only the two files --world-path names: no ROS,
+    # no git, no map.
+    from bag_overlap import add_world_argument, room_from_args
+
     ap = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2781,9 +2862,10 @@ def main() -> int:
                     help='default %(default)s (NSK_TRINARY_MAPS_DIR)')
     ap.add_argument('--out', default=str(OUT_DIR_DEFAULT),
                     help='default %(default)s')
-    ap.add_argument('--spawn-rev', default=SPAWN_REV,
+    ap.add_argument('--spawn-rev', default=None,
                     help='git rev whose DOT_POSES places the maps for A8-A11. '
-                         'Default %(default)s, the b2maps era')
+                         f'Default {SPAWN_REV}, the b2maps era. Not with '
+                         '--world-path')
     ap.add_argument('--no-validate', action='store_true',
                     help='skip A8-A11: no git, no world SDF, no registration')
     ap.add_argument('--no-obs', action='store_true',
@@ -2797,7 +2879,18 @@ def main() -> int:
                          '0.032 m sensor offset. Writes nothing, exits 2')
     ap.add_argument('--no-json', action='store_true',
                     help='print the summaries and write nothing')
+    add_world_argument(ap)
     args = ap.parse_args()
+
+    # The room, or None for the knowledge world. Every refusal (exit 2) comes
+    # here, before any map, bag or output is opened: a pair that does not hold
+    # together or lacks gw_box_face_totals, --spawn-rev with --world-path, and
+    # a corpus map stem or folder without --world-path.
+    room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
+                          inputs=(*(args.maps or ()), args.maps_dir, args.out),
+                          require=('gw_box_face_totals',))
+    if room is None and args.spawn_rev is None:
+        args.spawn_rev = SPAWN_REV
 
     maps_dir = Path(args.maps_dir)
     out_dir = Path(args.out)
@@ -2807,6 +2900,11 @@ def main() -> int:
     params = Params(g=2.0 * radius)
     g_source = f'{radius_where} robot_radius {radius} x 2'
 
+    # In a room its walls must give its own totals, and that is settled here,
+    # before any map is read. Without one the SDF is read for A8-A11 below, as
+    # before.
+    world = None if room is None else sdf_wall_faces(params.l_min, room)
+
     print('wall faces out of each robot\'s own trinary grid -- Part A of '
           'SPEC_b2_wall_predicate')
     print(f'  g = 2*robot_radius = {params.g} m, read from {radius_where}')
@@ -2814,6 +2912,9 @@ def main() -> int:
           f'b = {params.b_factor:.6f}*rho, dtheta = {params.dtheta_deg}°, '
           f'window = {params.window_bins} bins')
     print(f'  maps: {maps_dir}')
+    if room is not None:
+        print(f'  world: {room.world}; A8-A11 read its walls, totals and '
+              f'spawns from {room.source()}')
     print()
 
     if not maps_dir.is_dir():
@@ -2866,8 +2967,12 @@ def main() -> int:
         import robot_divergence as rd
 
         rd.MAPS_DIR = maps_dir      # the imported registration reads this global
-        spawn = resolve_spawn_poses(args.spawn_rev)
-        world = sdf_wall_faces(params.l_min)
+        if room is None:
+            spawn = resolve_spawn_poses(args.spawn_rev)
+            world = sdf_wall_faces(params.l_min)
+        else:
+            # The truth file's spawns, and the faces checked before any map.
+            spawn = room.spawns
         samples = face_samples(world, 0.01)
         for stem, row in rows.items():
             k, cut = _k_and_cut(stem, 'A8-A11 need the robot, the cut and the '
@@ -2886,6 +2991,8 @@ def main() -> int:
                                              samples, graph['resolution'],
                                              radius, row.get('b1_off_sample'))
         validation = print_validation(rows, world, samples, args.spawn_rev)
+        if room is not None:
+            validation = validation_with_room(validation, room)
 
     if args.break_name:
         print(f'--break {args.break_name} did what it says, so these numbers '
