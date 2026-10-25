@@ -42,10 +42,12 @@ A GENERATED ROOM (SPEC_b3_step2 v1.1, amendment 1, rulings 1.1-1.4, 1.11).
 scores and PNG) and the spawns then come from the truth file beside it, read by
 bag_overlap.load_room(), which refuses a pair that does not hold together at
 exit 2, before any map or output is opened. --bag still corroborates the spawns
-against parked robots. The self-check is skipped, since its remembered figures
-belong to the knowledge world's phaseB_run1 map (SPEC_b3.md:170), and the JSON
-records it as skipped, with spawn_rev null, spawn_source the truth file and a
-room block naming both files and their sha256s. --spawn-rev beside
+against parked robots, its lines naming each one "truth-file spawn" where they
+read "DOT_POSES" without a room. The self-check is skipped, since its
+remembered figures belong to the knowledge world's phaseB_run1 map
+(SPEC_b3.md:170), and the JSON records it as skipped, with spawn_rev null,
+spawn_source the truth file and a room block naming both files and their
+sha256s. --spawn-rev beside
 --world-path refuses, as does a corpus input (a b3_ run, bag or out-dir, or a
 path under experiments/logs/b3/) without it. Without --world-path nothing
 changes: walls from the knowledge world, DOT_POSES at --spawn-rev (fc050c4 when
@@ -1045,11 +1047,17 @@ def main() -> None:
     # AGREE_XY_M of 0.25, so every candidate misses and the run reports
     # UNRESOLVED: a frame-chain bug that was never there. Hence this gate.
     spawn_checked = False
+    # In a room the lines of this check name the truth file's spawns, never
+    # DOT_POSES or a revision; without one they are as before.
+    checked = 'spawn-rev' if room is None else 'truth-file spawn'
     if args.bag:
-        first_pose, max_disp = read_first_truth_poses(args.bag)
+        first_pose, max_disp = (read_first_truth_poses(args.bag) if room is None
+                                else read_first_truth_poses(args.bag, room=room))
+        # In a room its lines label the spawns "truth-file spawn", not
+        # DOT_POSES; without one they are as before.
         ok, lines, parked = check_spawn_against_truth(
-            first_pose, max_disp, spawn, spawn_label)
-        print(f'\nspawn-rev corroboration against {rel(Path(args.bag))}:')
+            first_pose, max_disp, spawn, spawn_label, room=room)
+        print(f'\n{checked} corroboration against {rel(Path(args.bag))}:')
         for line in lines:
             print(line)
         if not ok:
@@ -1059,11 +1067,15 @@ def main() -> None:
             die(f'the spawns in {spawn_label} do not describe {args.bag}: '
                 'this bag was not recorded in that room. Nothing was written.')
         if not parked:
-            print('  no robot was parked, so the revision stays unverified')
+            print('  no robot was parked, so the '
+                  f'{"revision stays" if room is None else "truth-file spawns stay"}'
+                  ' unverified')
         spawn_checked = bool(parked)
     else:
         print('\n  spawn table UNVERIFIED -- pass --bag to corroborate it '
-              'against the parked robots')
+              'against the parked robots' if room is None else
+              '\n  truth-file spawns UNVERIFIED -- pass --bag to corroborate '
+              'them against the parked robots')
 
     print(f'\nwall mask: {mask.shape[1]} x {mask.shape[0]} cells @ {COARSE_CELL} m, '
           f'origin ({wx0:.1f}, {wy0:.1f}), {int(mask.sum())} on-wall cells')

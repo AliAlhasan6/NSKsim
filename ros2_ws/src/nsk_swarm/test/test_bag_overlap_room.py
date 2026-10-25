@@ -2,7 +2,9 @@
 
 docs/specs/SPEC_b3_step2.md v1.1, amendment 1, rulings 1.1-1.4 and 1.11, as
 the read-only plan experiments/logs/splice/step2_b_plan.md §7 sets them out
-(T1-T7), with T8 and T9 from chat's b-build-1 (24 Oct 2026).
+(T1-T7), with T8 and T9 from chat's b-build-1 (24 Oct 2026), T10, the
+spawn check's label in a room, from b-build-3, and T11-T13, its summaries and
+the bag reader's message in a room, from b-fix-3 (25 Oct 2026).
 
 No ROS and no git, apart from T2's second half, which compares with the
 launch file at 08617b2 and is skipped where that revision cannot be read.
@@ -20,6 +22,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import types
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -408,3 +412,144 @@ def test_t9_other_inputs_need_no_world():
     ns = argparse.Namespace(world_path=None, spawn_rev=None)
     assert bo.room_from_args(ns, {'--spawn-rev': None},
                              inputs=NOT_CORPUS) is None
+
+
+# ─────── T10: in a room, the spawn check names the truth file's spawns ───────
+
+def test_t10_spawn_check_labels_the_truth_files_spawns_in_a_room():
+    """check_spawn_against_truth: without a room every line is as before,
+    byte for byte; with one, each parked robot's line reads "truth-file
+    spawn" where it read "DOT_POSES", with the rest of the line unchanged."""
+    spawn = [(x, y) for x, y, _yaw in rg.SPAWNS]
+    # robot_0 on its spawn, robot_1 parked 6 cm off it, robot_2 driven away.
+    first = {0: (0.861, 0.28, 0.0), 1: (0.0, 0.96, 0.0), 2: (-1.5, 0.2, 0.1)}
+    disp = {0: 0.0, 1: 0.004, 2: 3.25}
+    assert inspect.signature(bo.check_spawn_against_truth).parameters[
+        'room'].default is None
+    r0 = ('  robot_0: parked (0.0000 m), truth (+0.861, +0.280) vs '
+          'DOT_POSES (+0.860, +0.280) -- 1.0 mm, 0.000 deg  ok')
+    r1 = ('  robot_1: parked (0.0040 m), truth (+0.000, +0.960) vs '
+          'DOT_POSES (+0.000, +0.900) -- 60.0 mm, 0.000 deg  MISMATCH')
+    r2 = '  robot_2: moved   3.250 m -- not a witness'
+    cases = {
+        'mismatch': (first, disp, (False, [
+            r0, r1, r2,
+            '  1 parked robot(s) do not match DOT_POSES @ 08617b2: the spawn '
+            'table is from the wrong era for this bag.'], 2)),
+        'corroborated': ({0: first[0], 2: first[2]}, disp, (True, [
+            r0, r2, '  ok -- 1 parked robot(s) corroborate 08617b2'], 1)),
+    }
+    room = bo.load_room(RKS)
+    for name, (fp, md, want) in cases.items():
+        # Without a room: today's lines, with the default and with room=None.
+        assert bo.check_spawn_against_truth(fp, md, spawn, '08617b2') == want, name
+        assert bo.check_spawn_against_truth(fp, md, spawn, '08617b2',
+                                            room=None) == want, name
+        # With one, the caller passes the room's source as `rev`, as FWT does.
+        ok, lines, parked = bo.check_spawn_against_truth(
+            fp, md, spawn, room.source(), room=room)
+        _ok, plain, _parked = bo.check_spawn_against_truth(
+            fp, md, spawn, room.source())
+        assert (ok, parked) == want[::2], name
+        # Every robot's line relabelled; the summary is T11's and T12's.
+        assert lines[:-1] == [ln.replace(' vs DOT_POSES (', ' vs truth-file spawn (')
+                              for ln in plain[:-1]], name
+        assert sum(' vs truth-file spawn (' in ln for ln in lines) == \
+            sum(' vs DOT_POSES (' in ln for ln in plain) == want[2], name
+    # Where the room's spawns corroborate the bag, no line names DOT_POSES.
+    _ok, lines, _n = bo.check_spawn_against_truth(
+        cases['corroborated'][0], disp, spawn, room.source(), room=room)
+    assert not any('DOT_POSES' in ln for ln in lines), lines
+    assert lines[0] == r0.replace('DOT_POSES', 'truth-file spawn')
+    assert lines[-1] == f'  ok -- 1 parked robot(s) corroborate {room.source()}'
+
+
+# ──── T11-T13: in a room, no spawn line names DOT_POSES or a revision ────────
+
+FORBIDDEN = ('DOT_POSES', '08617b2', 'fc050c4', 'revision', 'wrong era')
+
+
+def test_t11_in_a_room_the_mismatch_summary_names_the_truth_file():
+    """check_spawn_against_truth's mismatch summary, the room branch
+    ("do not match the spawns in <truth file>: this bag was not recorded in
+    that room"), whatever `rev` the caller passes; without a room, today's."""
+    spawn = [(x, y) for x, y, _yaw in rg.SPAWNS]
+    first = {0: (0.861, 0.28, 0.0), 1: (0.0, 0.96, 0.0)}
+    disp = {0: 0.0, 1: 0.004}
+    room = bo.load_room(RKS)
+    for rev in (room.source(), '08617b2', 'fc050c4'):
+        ok, lines, parked = bo.check_spawn_against_truth(first, disp, spawn, rev,
+                                                         room=room)
+        assert (ok, parked) == (False, 2)
+        assert lines[-1] == (f'  1 parked robot(s) do not match the spawns in '
+                             f'{room.source()}: this bag was not recorded in '
+                             'that room.')
+        assert [w for ln in lines for w in FORBIDDEN if w in ln] == [], rev
+    assert bo.check_spawn_against_truth(first, disp, spawn, '08617b2')[1][-1] == (
+        '  1 parked robot(s) do not match DOT_POSES @ 08617b2: the spawn table '
+        'is from the wrong era for this bag.')
+
+
+def test_t12_in_a_room_the_ok_summary_names_the_truth_file_whatever_rev():
+    """check_spawn_against_truth's "ok -- N parked robot(s) corroborate"
+    line: in a room the room's truth file, even if the caller passes a git
+    revision as `rev`; without a room, `rev` as before."""
+    spawn = [(x, y) for x, y, _yaw in rg.SPAWNS]
+    first, disp = {0: (0.861, 0.28, 0.0)}, {0: 0.0}
+    room = bo.load_room(RKS)
+    for rev in ('08617b2', room.source()):
+        _ok, lines, _n = bo.check_spawn_against_truth(first, disp, spawn, rev,
+                                                      room=room)
+        assert lines[-1] == f'  ok -- 1 parked robot(s) corroborate {room.source()}'
+        assert [w for ln in lines for w in FORBIDDEN if w in ln] == []
+    assert bo.check_spawn_against_truth(first, disp, spawn, '08617b2')[1][-1] == \
+        '  ok -- 1 parked robot(s) corroborate 08617b2'
+
+
+def _bag_without_poses(monkeypatch):
+    """rosbag2_py and the message modules read_first_truth_poses imports,
+    replaced: a bag that carries no topic at all. No ROS needed."""
+    class Reader:
+        def open(self, *a):
+            pass
+
+        def get_all_topics_and_types(self):
+            return []
+    fake = types.ModuleType('rosbag2_py')
+    fake.SequentialReader = Reader
+    fake.StorageOptions = fake.ConverterOptions = lambda *a, **k: None
+    msgs = types.ModuleType('geometry_msgs.msg')
+    msgs.PoseStamped = object
+    ser = types.ModuleType('rclpy.serialization')
+    ser.deserialize_message = lambda *a: None
+    for name, mod in (('rosbag2_py', fake), ('geometry_msgs', types.ModuleType('geometry_msgs')),
+                      ('geometry_msgs.msg', msgs), ('rclpy', types.ModuleType('rclpy')),
+                      ('rclpy.serialization', ser)):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+
+def test_t13_a_bag_with_no_pose_topic_names_the_truth_files_spawns_in_a_room(
+        tmp_path, monkeypatch, capsys):
+    """read_first_truth_poses's message for a bag with no /model/robot_N/pose
+    topic: in a room "the spawns in <truth file> cannot be corroborated",
+    without one "the spawn revision cannot be corroborated", as before."""
+    sig = inspect.signature(bo.read_first_truth_poses)
+    assert list(sig.parameters) == ['bag', 'room']
+    assert sig.parameters['room'].default is None
+    _bag_without_poses(monkeypatch)
+    bag = tmp_path / 'b2maps_k0'
+    bag.mkdir()
+    room = bo.load_room(RKS)
+    tail = ('cannot be corroborated against it. Bags recorded before 662abe2 '
+            '(2026-09-10) have no ground truth.\n\n')
+    errs = {}
+    for name, kw, what in (('room', {'room': room}, f'spawns in {room.source()}'),
+                           ('none', {}, 'spawn revision')):
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc:
+            bo.read_first_truth_poses(bag, **kw)
+        assert exc.value.code == 1
+        errs[name] = capsys.readouterr().err
+        assert errs[name] == (f'\nFATAL: bag {bag.name} carries no '
+                              f'/model/robot_N/pose topic, so the {what} {tail}')
+    assert [w for w in FORBIDDEN if w in errs['room']] == []

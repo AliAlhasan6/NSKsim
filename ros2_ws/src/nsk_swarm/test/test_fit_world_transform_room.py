@@ -75,9 +75,10 @@ def sha256(path):
 class Stubs:
     """FWT's slow, bag-, git- and library-bound steps, recording their inputs."""
 
-    def __init__(self, tmp_path, parked=None, fail_world=False):
+    def __init__(self, tmp_path, parked=None, fail_world=False, moved=False):
         self.tmp = tmp_path
         self.parked = parked                    # where the bag's robots sit
+        self.moved = moved                      # every robot drove off: none parked
         self.fail_world = fail_world            # the knowledge world must not be read
         self.rects = []                         # (step, rects) for every wall use
         self.spawns = []                        # spawns analytic_candidates got
@@ -148,10 +149,11 @@ class Stubs:
         self.rects.append(('self_check', rects))
         return {'stub': True, 'pass': True}
 
-    def read_first_truth_poses(self, bag):
+    def read_first_truth_poses(self, bag, **kw):
         self.calls.append(('read_first_truth_poses', bag))
+        self.read_kw = kw                       # room= passed in a room only
         first = {n: (x, y, 0.0) for n, (x, y) in enumerate(self.parked)}
-        return first, {n: 0.0 for n in range(5)}
+        return first, {n: (1.0 if self.moved else 0.0) for n in range(5)}
 
 
 def run_main(monkeypatch, capsys, *args):
@@ -272,6 +274,36 @@ def test_a_bag_from_another_room_is_refused_and_nothing_written(
     assert 'MISMATCH' in out
 
 
+def test_the_bag_check_names_the_truth_files_spawns(room74, tmp_path, monkeypatch,
+                                                    capsys):
+    """In a room FWT passes its room to BO's spawn check, whose lines then read
+    "truth-file spawn" and never DOT_POSES; without one they read DOT_POSES."""
+    Stubs(tmp_path, parked=room_spawns(), fail_world=True).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--world-path', str(room74.world), '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'room'))
+    assert (code, err) == (0, '')
+    assert 'DOT_POSES' not in out
+    parked = [ln for ln in out.splitlines() if ': parked (' in ln]
+    assert len(parked) == 5 and all(' vs truth-file spawn (' in ln for ln in parked)
+    assert parked[0] == ('  robot_0: parked (0.0000 m), truth (+1.500, +0.300) '
+                         'vs truth-file spawn (+1.500, +0.300) -- 0.0 mm, '
+                         '0.000 deg  ok')
+    assert f'  ok -- 5 parked robot(s) corroborate {room74.source()}' in out
+
+    monkeypatch.undo()                  # a fresh set of stubs, the real FWT under them
+    Stubs(tmp_path, parked=DOT_POSES_08617B2).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--spawn-rev', '08617b2', '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'noroom'))
+    assert (code, err) == (0, '')
+    parked = [ln for ln in out.splitlines() if ': parked (' in ln]
+    assert len(parked) == 5 and all(' vs DOT_POSES (' in ln for ln in parked)
+    assert parked[0] == ('  robot_0: parked (0.0000 m), truth (+0.860, +0.280) '
+                         'vs DOT_POSES (+0.860, +0.280) -- 0.0 mm, 0.000 deg  ok')
+    assert '  ok -- 5 parked robot(s) corroborate 08617b2' in out
+
+
 # ─────────────── without --world-path: today's walls, spawns, keys ───────────
 
 @pytest.mark.parametrize('given,rev', [(['--spawn-rev', '08617b2'], '08617b2'),
@@ -343,3 +375,109 @@ def test_refusals_come_before_anything_is_opened(case, tmp_path, monkeypatch, ca
     assert out == ''
     assert stubs.calls == [] and stubs.rects == [] and stubs.revs == []
     assert outputs(out_dir) is None and outputs(tmp_path / 'default_out') is None
+
+
+# ───── b-fix-3: in a room, no spawn line names DOT_POSES or a revision ───────
+
+FORBIDDEN = ('DOT_POSES', '08617b2', 'fc050c4', 'spawn-rev', 'revision')
+
+
+def no_spawn_rev_named(text):
+    return [w for w in FORBIDDEN if w in text]
+
+
+def test_the_corroboration_header_names_the_truth_files_spawns(
+        room74, tmp_path, monkeypatch, capsys):
+    """fit_world_transform.py, the --bag check's header (`checked`, printed
+    as "<checked> corroboration against <bag>:"), and the room passed to
+    read_first_truth_poses: the passing path in a room."""
+    stubs = Stubs(tmp_path, parked=room_spawns(), fail_world=True).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--world-path', str(room74.world), '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'room'))
+    assert (code, err) == (0, '')
+    assert f'\ntruth-file spawn corroboration against {BAG}:\n' in out
+    assert no_spawn_rev_named(out) == []
+    assert stubs.read_kw['room'].truth == room74.truth
+
+    monkeypatch.undo()
+    stubs = Stubs(tmp_path, parked=DOT_POSES_08617B2).install(monkeypatch)
+    code, out, _err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                               '--spawn-rev', '08617b2', '--bag', BAG,
+                               '--out-dir', str(tmp_path / 'noroom'))
+    assert code == 0
+    assert f'\nspawn-rev corroboration against {BAG}:\n' in out
+    assert stubs.read_kw == {}                  # called as before, bag alone
+
+
+def test_the_mismatch_path_in_a_room_names_no_revision(
+        room74, tmp_path, monkeypatch, capsys):
+    """The failing path in a room: bag_overlap.py check_spawn_against_truth's
+    mismatch summary (the room branch, "do not match the spawns in ...") and
+    fit_world_transform.py's die for a bag from another room. Neither stdout
+    nor stderr names DOT_POSES or a revision. Without a room, the same bag
+    against the knowledge world's table prints both lines as before."""
+    Stubs(tmp_path, parked=DOT_POSES_08617B2, fail_world=True).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--world-path', str(room74.world), '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'room'))
+    assert code == 1
+    assert (f'  1 parked robot(s) do not match the spawns in {room74.source()}: '
+            'this bag was not recorded in that room.') in out.splitlines()
+    assert f'the spawns in {room74.source()} do not describe {BAG}' in err
+    assert no_spawn_rev_named(out + err) == []
+
+    monkeypatch.undo()
+    Stubs(tmp_path, parked=room_spawns()).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--spawn-rev', '08617b2', '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'noroom'))
+    assert code == 1
+    assert ('  1 parked robot(s) do not match DOT_POSES @ 08617b2: the spawn '
+            'table is from the wrong era for this bag.') in out.splitlines()
+    assert (f'the spawn table at 08617b2 does not describe {BAG}. Re-run with '
+            'the revision that does.') in err
+
+
+def test_no_parked_robot_in_a_room_leaves_the_truth_files_spawns_unverified(
+        room74, tmp_path, monkeypatch, capsys):
+    """fit_world_transform.py, the --bag check's "no robot was parked" line."""
+    Stubs(tmp_path, parked=room_spawns(), fail_world=True,
+          moved=True).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--world-path', str(room74.world), '--bag', BAG,
+                              '--out-dir', str(tmp_path / 'room'))
+    assert (code, err) == (0, '')
+    assert '  no robot was parked, so the truth-file spawns stay unverified' \
+        in out.splitlines()
+    assert no_spawn_rev_named(out) == []
+
+    monkeypatch.undo()
+    Stubs(tmp_path, parked=DOT_POSES_08617B2, moved=True).install(monkeypatch)
+    code, out, _err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                               '--spawn-rev', '08617b2', '--bag', BAG,
+                               '--out-dir', str(tmp_path / 'noroom'))
+    assert code == 0
+    assert '  no robot was parked, so the revision stays unverified' in out.splitlines()
+
+
+def test_no_bag_in_a_room_leaves_the_truth_files_spawns_unverified(
+        room74, tmp_path, monkeypatch, capsys):
+    """fit_world_transform.py, the line printed when --bag is not given."""
+    Stubs(tmp_path, fail_world=True).install(monkeypatch)
+    code, out, err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                              '--world-path', str(room74.world),
+                              '--out-dir', str(tmp_path / 'room'))
+    assert (code, err) == (0, '')
+    assert ('  truth-file spawns UNVERIFIED -- pass --bag to corroborate them '
+            'against the parked robots') in out.splitlines()
+    assert no_spawn_rev_named(out) == []
+
+    monkeypatch.undo()
+    Stubs(tmp_path).install(monkeypatch)
+    code, out, _err = run_main(monkeypatch, capsys, '--run', RUN, '--robot', '0',
+                               '--spawn-rev', '08617b2',
+                               '--out-dir', str(tmp_path / 'noroom'))
+    assert code == 0
+    assert ('  spawn table UNVERIFIED -- pass --bag to corroborate it against '
+            'the parked robots') in out.splitlines()

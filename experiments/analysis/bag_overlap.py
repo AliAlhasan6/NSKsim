@@ -152,12 +152,16 @@ SPAWN_TOL_M = 0.05
 SPAWN_TOL_DEG = 0.5
 
 
-def read_first_truth_poses(bag) -> tuple[dict, dict]:
+def read_first_truth_poses(bag, room=None) -> tuple[dict, dict]:
     """First ground-truth pose and furthest excursion per robot.
 
     Returns (first_pose, max_disp): first_pose[n] -> (x, y, yaw), and
     max_disp[n] -> the largest distance from that first pose over the bag.
     Robots without a /model/robot_N/pose topic are simply absent.
+
+    `room`, as load_room() returns it, is the generated room whose truth-file
+    spawns the bag will be held to: a bag with no pose topic then names those,
+    not a spawn revision. Without one, every message is as before.
 
     Like read_bag(), this is a ROS-touching function, so its imports live in
     it: see the module docstring.
@@ -179,8 +183,10 @@ def read_first_truth_poses(bag) -> tuple[dict, dict]:
     wanted = [f'/model/robot_{n}/pose' for n in range(NUM_ROBOTS)
               if f'/model/robot_{n}/pose' in available]
     if not wanted:
+        what = ('spawn revision' if room is None
+                else f'spawns in {room.source()}')
         die(f'bag {bag.name} carries no /model/robot_N/pose topic, so the '
-            f'spawn revision cannot be corroborated against it. Bags recorded '
+            f'{what} cannot be corroborated against it. Bags recorded '
             f'before 662abe2 (2026-09-10) have no ground truth.')
     reader.set_filter(rosbag2_py.StorageFilter(topics=wanted))
 
@@ -203,14 +209,22 @@ def read_first_truth_poses(bag) -> tuple[dict, dict]:
 
 
 def check_spawn_against_truth(first_pose, max_disp, spawn,
-                              rev) -> tuple[bool, list[str], int]:
+                              rev, room=None) -> tuple[bool, list[str], int]:
     """Do the parked robots sit on this DOT_POSES table?
 
     Pure: no I/O, no bag, so both the fitter and the truth-pose rewriter can
     share one implementation. Returns (ok, report_lines, n_parked); ok is
     False only on a genuine mismatch, so a bag where nothing is parked returns
     (True, ..., 0) and leaves the "inconclusive" policy to the caller.
+
+    `room` is the generated room whose truth file gave `spawn`, as load_room()
+    returns it. With one, each parked robot's line labels its spawn
+    "truth-file spawn" where it reads "DOT_POSES", with the same numbers, and
+    both summaries name the room's truth file, never `rev`: a mismatch is a
+    bag from another room, not a spawn table from the wrong era. Without one,
+    every line is as before.
     """
+    label = 'DOT_POSES' if room is None else 'truth-file spawn'
     lines, parked, bad = [], 0, 0
     for n in sorted(first_pose):
         x, y, yaw = first_pose[n]
@@ -225,13 +239,17 @@ def check_spawn_against_truth(first_pose, max_disp, spawn,
         bad += not ok
         lines.append(
             f'  robot_{n}: parked ({disp:.4f} m), truth ({x:+.3f}, {y:+.3f}) vs '
-            f'DOT_POSES ({spawn[n][0]:+.3f}, {spawn[n][1]:+.3f}) -- '
+            f'{label} ({spawn[n][0]:+.3f}, {spawn[n][1]:+.3f}) -- '
             f'{dx * 1000:.1f} mm, {dyaw:.3f} deg  {"ok" if ok else "MISMATCH"}')
-    if bad:
+    if bad and room is None:
         lines.append(f'  {bad} parked robot(s) do not match DOT_POSES @ {rev}: '
                      f'the spawn table is from the wrong era for this bag.')
+    elif bad:
+        lines.append(f'  {bad} parked robot(s) do not match the spawns in '
+                     f'{room.source()}: this bag was not recorded in that room.')
     elif parked:
-        lines.append(f'  ok -- {parked} parked robot(s) corroborate {rev}')
+        lines.append(f'  ok -- {parked} parked robot(s) corroborate '
+                     f'{rev if room is None else room.source()}')
     return bad == 0, lines, parked
 
 
