@@ -28,12 +28,28 @@ Pure numpy / scipy / PyYAML / PIL -- no rclpy, no rosbag2_py, no ROS at all.
 Runs inside the venv:
 
     venv/bin/python experiments/slam/fit_world_transform.py [--run RUN] [--spawn-rev REV]
+        [--world-path <room>.sdf] [--out-dir DIR]
 
 The wall geometry and the on-wall scorer are imported from
 experiments/analysis/bag_overlap.py, never reimplemented. A second scorer would
 make every comparison against the existing baselines meaningless.
 
-Writes to experiments/logs/ only: one JSON and one PNG per robot. Never /tmp.
+Writes to experiments/logs/ only, or to --out-dir: one JSON and one PNG per
+robot. Never /tmp.
+
+A GENERATED ROOM (SPEC_b3_step2 v1.1, amendment 1, rulings 1.1-1.4, 1.11).
+--world-path names a room's world file. The walls (wall mask, candidates,
+scores and PNG) and the spawns then come from the truth file beside it, read by
+bag_overlap.load_room(), which refuses a pair that does not hold together at
+exit 2, before any map or output is opened. --bag still corroborates the spawns
+against parked robots. The self-check is skipped, since its remembered figures
+belong to the knowledge world's phaseB_run1 map (SPEC_b3.md:170), and the JSON
+records it as skipped, with spawn_rev null, spawn_source the truth file and a
+room block naming both files and their sha256s. --spawn-rev beside
+--world-path refuses, as does a corpus input (a b3_ run, bag or out-dir, or a
+path under experiments/logs/b3/) without it. Without --world-path nothing
+changes: walls from the knowledge world, DOT_POSES at --spawn-rev (fc050c4 when
+not given), and the same JSON, keys and all.
 """
 
 from __future__ import annotations
@@ -87,11 +103,13 @@ from bag_overlap import (  # noqa: E402
     BAG_ERA_REV,
     NUM_ROBOTS,
     ON_WALL_TOL,
+    add_world_argument,
     check_spawn_against_truth,
     die,
     dist_to_nearest_wall,
     read_first_truth_poses,
     resolve_spawn_poses,
+    room_from_args,
     world_walls,
 )
 
@@ -108,7 +126,10 @@ from trinary_map import (  # noqa: E402
 
 MAPS_DIR = REPO_ROOT / 'experiments' / 'maps'
 LOGS_DIR = REPO_ROOT / 'experiments' / 'logs'   # inputs: map_to_odom_{RUN}_robot_N.txt
-OUT_DIR = LOGS_DIR                              # outputs: the JSON and the PNGs
+OUT_DIR = LOGS_DIR                              # outputs: the JSON and the PNGs (--out-dir)
+
+# What the JSON says of the self-check in a generated room: skipped, and why.
+SELF_CHECK_SKIPPED = {'skipped': 'SPEC_b3.md:170'}
 DEFAULT_RUN = 'phaseB_run1'
 RUN = DEFAULT_RUN                # both rebound from --run in main()
 MAP_STEM = f'{DEFAULT_RUN}_robot'
@@ -951,16 +972,20 @@ def main() -> None:
                          '<RUN>_robot<N>.* and map->odom logs are experiments/'
                          'logs/map_to_odom_<RUN>_robot_<N>.txt '
                          '(default %(default)s)')
-    ap.add_argument('--spawn-rev', default=BAG_ERA_REV,
+    ap.add_argument('--spawn-rev', default=None,
                     help='git rev whose launch-file DOT_POSES gives the spawn '
-                         'poses for this run (default %(default)s, the phaseB '
-                         'bag era)')
+                         f'poses for this run (default {BAG_ERA_REV}, the '
+                         'phaseB bag era). Not with --world-path')
     ap.add_argument('--bag',
                     help='bag this run was mapped from. Used only to '
                          'corroborate --spawn-rev against robots that never '
                          'moved; without it the spawn table is unverified. '
                          'Reading a bag needs the ROS environment, so this is '
                          'the one flag that does not run from a bare venv')
+    add_world_argument(ap)
+    ap.add_argument('--out-dir', default=None,
+                    help='where the JSON and the PNGs are written (default '
+                         'experiments/logs/)')
     args = ap.parse_args()
 
     RUN = args.run
@@ -972,24 +997,45 @@ def main() -> None:
         if not 0 <= n < NUM_ROBOTS:
             die(f'--robot {n} is out of range 0..{NUM_ROBOTS - 1}')
 
-    stamp, iso = utc_stamp()
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    # The room, or None for the knowledge world. Every refusal (exit 2) comes
+    # here, before any map, bag or output is opened.
+    room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
+                          inputs=(args.run, args.bag, args.out_dir))
+    if room is None and args.spawn_rev is None:
+        args.spawn_rev = BAG_ERA_REV
+    out_dir = OUT_DIR if args.out_dir is None else Path(args.out_dir)
+    # What the spawns are, as printed and checked: the table's revision, or
+    # the room's truth file.
+    spawn_label = args.spawn_rev if room is None else room.source()
 
-    rects = world_walls()
+    stamp, iso = utc_stamp()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    rects = world_walls() if room is None else room.rects()
     mask, wx0, wy0 = build_wall_mask(rects)
 
     # ── self-check first: nothing else runs if the scorer port is broken ──
-    check = self_check(mask, wx0, wy0, rects)
+    # Not in a generated room: its figures are the knowledge world's
+    # phaseB_run1 map's, and SPEC_b3.md:170 skips it there.
+    if room is None:
+        check = self_check(mask, wx0, wy0, rects)
+    else:
+        check = dict(SELF_CHECK_SKIPPED)
+        print('self-check -- skipped in a generated room (SPEC_b3.md:170): its '
+              'expected figures')
+        print('  belong to the knowledge world\'s phaseB_run1 map, not to '
+              f'{rel(room.world.resolve())}\n')
 
     # world_T_odom. bag_overlap's parser reads DOT_POSES at --spawn-rev and
     # drops the table's yaw. That is only sound while the spawn action passes
     # ros_gz_sim just -x -y -z; resolve_spawn_poses() verifies that at the
     # requested rev and dies if the launch file passes '-Y'. At BAG_ERA_REV it
     # is also an empirical finding (applying the yaw collapsed robot_1
-    # 45.1% -> 0.3%), so world_T_odom is a pure translation.
-    spawn = resolve_spawn_poses(args.spawn_rev)
+    # 45.1% -> 0.3%), so world_T_odom is a pure translation. A room's truth
+    # file is held to the same: load_room() refuses a spawn yaw that is not 0.
+    spawn = resolve_spawn_poses(args.spawn_rev) if room is None else room.spawns
     print(f'world_T_odom (pure translation, spawn yaw 0 -- '
-          f'DOT_POSES @ {args.spawn_rev}):')
+          f'{"DOT_POSES @ " if room is None else ""}{spawn_label}):')
     for n in robots:
         print(f'  robot_{n}: x={spawn[n][0]:+.3f}  y={spawn[n][1]:+.3f}')
 
@@ -1002,13 +1048,16 @@ def main() -> None:
     if args.bag:
         first_pose, max_disp = read_first_truth_poses(args.bag)
         ok, lines, parked = check_spawn_against_truth(
-            first_pose, max_disp, spawn, args.spawn_rev)
+            first_pose, max_disp, spawn, spawn_label)
         print(f'\nspawn-rev corroboration against {rel(Path(args.bag))}:')
         for line in lines:
             print(line)
         if not ok:
-            die(f'the spawn table at {args.spawn_rev} does not describe '
-                f'{args.bag}. Re-run with the revision that does.')
+            if room is None:
+                die(f'the spawn table at {args.spawn_rev} does not describe '
+                    f'{args.bag}. Re-run with the revision that does.')
+            die(f'the spawns in {spawn_label} do not describe {args.bag}: '
+                'this bag was not recorded in that room. Nothing was written.')
         if not parked:
             print('  no robot was parked, so the revision stays unverified')
         spawn_checked = bool(parked)
@@ -1117,7 +1166,7 @@ def main() -> None:
         # The best free fit across conventions IS the reference, so the PNG is
         # rendered at it rather than from a second accumulator.
         conv, fit = ref_conv, fits[ref_conv]['optimum']
-        png = OUT_DIR / f'world_fit_{RUN}_robot{n}_{stamp}.png'
+        png = out_dir / f'world_fit_{RUN}_robot{n}_{stamp}.png'
         render(m, conv, fit, rects, png)
         png_paths[n] = png
         entry['best_free_fit'] = {'convention': conv, **fit}
@@ -1139,8 +1188,9 @@ def main() -> None:
         },
         'spawn_poses': {f'robot_{n}': {'x': spawn[n][0], 'y': spawn[n][1], 'yaw_rad': 0.0}
                         for n in range(NUM_ROBOTS)},
-        'spawn_source': f'bag_overlap.resolve_spawn_poses({args.spawn_rev!r}) '
-                        f'-- DOT_POSES @ {args.spawn_rev}, yaw not applied',
+        'spawn_source': (f'bag_overlap.resolve_spawn_poses({args.spawn_rev!r}) '
+                         f'-- DOT_POSES @ {args.spawn_rev}, yaw not applied'
+                         if room is None else room.source()),
         'spawn_rev_corroborated': spawn_checked,
         'spawn_rev_corroborated_against': args.bag,
         'coarse': {'cell_m': COARSE_CELL, 'theta_step_deg': THETA_STEP,
@@ -1166,11 +1216,29 @@ def main() -> None:
         'verdict': verdict,
         'robots': {f'robot_{n}': results[n] for n in robots},
     }
-    json_path = OUT_DIR / f'world_fit_{RUN}_{stamp}.json'
+    if room is not None:
+        out = with_room(out, room)
+    json_path = out_dir / f'world_fit_{RUN}_{stamp}.json'
     json_path.write_text(json.dumps(out, indent=2, sort_keys=False))
     print(f'wrote {rel(json_path)}')
     for n in robots:
         print(f'wrote {rel(png_paths[n])}')
+
+
+def room_record(room) -> dict:
+    """The JSON's room block: both files of the pair, by path and sha256."""
+    return {'world': rel(room.world.resolve()),
+            'world_sha256': room.world_sha256,
+            'truth': rel(room.truth.resolve()),
+            'truth_sha256': room.truth_sha256}
+
+
+def with_room(out: dict, room) -> dict:
+    """`out` with the room block placed after spawn_source. Only in a room:
+    without --world-path the JSON keeps today's keys, no more."""
+    items = list(out.items())
+    at = [key for key, _ in items].index('spawn_source') + 1
+    return dict(items[:at] + [('room', room_record(room))] + items[at:])
 
 
 def report(results, robots, conventions) -> dict:

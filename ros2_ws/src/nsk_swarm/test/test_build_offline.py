@@ -976,3 +976,173 @@ def test_a_signal_during_a_build_is_recorded(rig, outcome, code, status):
     s = summary(r)
     assert (s['status'], s['exit_code']) == (status, code)
     assert [c['status'] for c in s['cuts']] == ['built', 'running']
+
+
+# ───────── P§8: a missing script stops the preflight (BOF:730-733) ───────────
+#
+# experiments/logs/splice/step2_b_plan.md §8, built in b2.
+
+@pytest.mark.parametrize('name', ['CHECK', 'STRIP', 'OFFLINE', 'SCAN_FACTS'])
+def test_a_missing_script_stops_the_preflight(name, rig, monkeypatch):
+    missing = f'experiments/slam/no_such_{name.lower()}.py'
+    assert not os.path.exists(os.path.join(REPO_ROOT, missing))
+    monkeypatch.setattr(bo, name, missing)
+    r = rig()
+    assert bo.execute(r.builder) == bo.EXIT_FATAL == 1
+    assert f'\nFAILED: missing script: {missing}\n' in r.stream.getvalue()
+    assert runs(r.fake) == []
+    assert not os.path.exists(r.builder.summary_file)
+
+
+# ───── a generated room's world (SPEC_b3_step2 v1.1, amendment 1, ruling 1.8) ─
+#
+# b2. --world-path loads the room's pair before anything runs, goes to CRB in
+# place of --spawn-rev 08617b2, and gives the summary spawn_rev null and a room
+# block. Without it, CRB's argv and the summary are today's:
+# test_four_cuts_built_in_bats_order_with_bats_arguments above, unchanged, and
+# the first test below.
+
+bov = sys.modules[bo.room_from_args.__module__]      # the BO build_offline imported
+RKS_REL = 'worlds/gen/room_knowledge.sdf'
+TRK_REL = 'worlds/gen/room_knowledge.truth.json'
+SUMMARY_KEYS = ['tool', 'spec', 'started_utc', 'finished_utc', 'repo_head', 'bag',
+                'robot', 'prefix', 'folder', 'run', 'batch_log', 'settings',
+                'overlay', 'reference_start', 'reference_source', 'status',
+                'exit_code', 'message', 'cuts']
+
+
+def file_sha256(rel):
+    with open(os.path.join(REPO_ROOT, rel), 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def knowledge_room():
+    """room_knowledge's pair as main() hands it to Builder: repo-relative paths."""
+    from pathlib import Path
+    room = bov.load_room(os.path.join(REPO_ROOT, RKS_REL))
+    return room._replace(world=Path(RKS_REL), truth=Path(TRK_REL))
+
+
+def test_without_a_world_crb_argv_and_the_summary_are_todays(rig):
+    r = rig()
+    assert r.builder.room is None
+    assert bo.execute(r.builder) == 0
+    checks = runs(r.fake, bo.CHECK)
+    assert len(checks) == 5
+    for call in checks:
+        assert call[1][4:8] == ['--robot', '0', '--spawn-rev', '08617b2']
+        assert '--world-path' not in call[1]
+    s = summary(r)
+    assert list(s) == SUMMARY_KEYS
+    assert s['settings']['spawn_rev'] == '08617b2'
+    assert '  spawn-rev      08617b2 (fixed, BAT:118)\n' in r.stream.getvalue()
+
+
+def test_with_a_world_crb_gets_it_in_place_of_the_spawn_rev(rig):
+    r = rig()
+    r.builder.room = room = knowledge_room()
+    assert bo.execute(r.builder) == 0
+    checks = runs(r.fake, bo.CHECK)
+    assert [c[1][-1] for c in checks] == ['60', '1200', '120', '240', '1200']
+    assert checks[0][1] == ['python3', bo.CHECK, '--bag', r.bag, '--robot', '0',
+                            '--world-path', RKS_REL, '--min-sim', '60']
+    for call in checks:
+        assert call[1][4:8] == ['--robot', '0', '--world-path', RKS_REL]
+        assert '--spawn-rev' not in call[1] and bo.SPAWN_REV not in call[1]
+    s = summary(r)
+    assert list(s) == SUMMARY_KEYS[:12] + ['room'] + SUMMARY_KEYS[12:]
+    assert s['settings']['spawn_rev'] is None
+    assert s['room'] == {'world': RKS_REL, 'world_sha256': file_sha256(RKS_REL),
+                         'truth': TRK_REL, 'truth_sha256': file_sha256(TRK_REL)}
+    assert (s['status'], s['exit_code']) == ('ok', 0)
+    out = r.stream.getvalue()
+    assert '  spawn-rev ' not in out
+    assert f'  world          {RKS_REL} (sha256 {file_sha256(RKS_REL)[:16]})\n' in out
+    assert f'  spawns         {room.source()}; CRB gets --world-path' in out
+
+
+@pytest.fixture
+def main_rig(tmp_path, monkeypatch):
+    """main() with everything after its own checks stubbed: nothing is run,
+    created, opened or changed into. Records what reached Builder."""
+    seen = {}
+
+    class FakeOut:
+        def __init__(self, stream=None, log_path=None):
+            seen['batch_log'] = log_path
+
+        def say(self, text=''):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeBuilder:
+        def __init__(self, bag, robot, prefix, folder, proc, out, **kw):
+            seen['builder'] = dict(bag=bag, robot=robot, prefix=prefix,
+                                   folder=folder, **kw)
+
+    monkeypatch.setattr(bo.os, 'chdir', lambda p: seen.setdefault('chdir', []).append(p))
+    monkeypatch.setattr(bo.os, 'makedirs',
+                        lambda p, exist_ok=False: seen.setdefault('makedirs', []).append(p))
+    monkeypatch.setattr(bo, 'Out', FakeOut)
+    monkeypatch.setattr(bo, 'Proc', lambda out: None)
+    monkeypatch.setattr(bo, 'Builder', FakeBuilder)
+    monkeypatch.setattr(bo, 'execute', lambda builder, dry_run=False: 0)
+    monkeypatch.setattr(bo.signal, 'signal', lambda *a: None)
+    bag = tmp_path / 'b2maps_k0'
+    bag.mkdir()
+    base = ['--bag', str(bag), '--robot', '0', '--prefix', 'b3test_unit',
+            '--folder', os.path.join(REPO_ROOT, 'experiments', 'logs', 'b3test',
+                                     'unit_never_made')]
+    return SimpleNamespace(seen=seen, base=base, tmp=tmp_path)
+
+
+def test_main_hands_builder_the_room_by_repo_paths(main_rig):
+    assert bo.main(main_rig.base + ['--world-path', os.path.join(REPO_ROOT, RKS_REL)]) == 0
+    room = main_rig.seen['builder']['room']
+    assert (str(room.world), str(room.truth)) == (RKS_REL, TRK_REL)
+    assert (room.world_sha256, room.truth_sha256) == (file_sha256(RKS_REL),
+                                                      file_sha256(TRK_REL))
+    assert main_rig.seen['chdir'] == [bo.REPO_ROOT]
+
+
+def test_main_without_a_world_hands_builder_no_room(main_rig):
+    assert bo.main(main_rig.base) == 0
+    assert main_rig.seen['builder']['room'] is None
+
+
+def _main_no_truth(tmp):
+    import shutil
+    world = tmp / 'room_9.sdf'
+    shutil.copyfile(os.path.join(REPO_ROOT, RKS_REL), world)
+    return ['--world-path', str(world)], 'has no truth file beside it'
+
+
+MAIN_REFUSALS = {
+    'a world with no truth file': _main_no_truth,
+    'the knowledge world itself': lambda _t: (
+        ['--world-path', os.path.join(REPO_ROOT, 'ros2_ws', 'src', 'nsk_swarm',
+                                      'worlds', 'knowledge_world.sdf')],
+        'has no truth file beside it'),
+    'a corpus bag without --world-path': lambda _t: (
+        ['--bag', 'experiments/logs/b3/b3_room_74_a1_k0'],
+        'experiments/logs/b3/b3_room_74_a1_k0 is a corpus input'),
+    'a corpus prefix without --world-path': lambda _t: (
+        ['--prefix', 'b3_room_74_a1'], 'b3_room_74_a1 is a corpus input'),
+    'a corpus folder without --world-path': lambda _t: (
+        ['--folder', os.path.join(REPO_ROOT, 'experiments', 'logs', 'b3', 'b3_room_74_a1')],
+        'b3_room_74_a1 is a corpus input'),
+}
+
+
+@pytest.mark.parametrize('case', MAIN_REFUSALS)
+def test_main_refuses_before_anything_runs(case, main_rig, capsys):
+    extra, says = MAIN_REFUSALS[case](main_rig.tmp)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        bo.main(main_rig.base + extra)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith('REFUSED: ') and err.count('\n') == 1 and says in err, err
+    assert main_rig.seen == {}            # no chdir, folder, batch log or Builder

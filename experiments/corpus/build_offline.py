@@ -6,9 +6,10 @@ builds the run's four extfix maps, cuts 60, 120, 240 and 1200 s of sim, on the
 knowledge world, the way experiments/slam/run_b2maps_cuts.sh (BAT) built B2's.
 Per cut C:
 
-  [1/4] check_run_bag.py --min-sim C on the raw bag, with BAT's spawn rev. C1-C4
-        must PASS, and the --start/--duration it prints are the only source for
-        the strip (BAT:11-13, BAT:753-776).
+  [1/4] check_run_bag.py --min-sim C on the raw bag, with BAT's spawn rev, or
+        with --world-path in its place when this run is in a generated room.
+        C1-C4 must PASS, and the --start/--duration it prints are the only
+        source for the strip (BAT:11-13, BAT:753-776).
   [2/4] that --start must equal the run's --start at --min-sim 1200; the run
         stops if it moves (A1; BAT:14-17, BAT:778-806).
   [3/4] strip_bag_for_offline_slam.py with the travel gate (BAT:835-861).
@@ -71,10 +72,20 @@ ROM:475 would see it (BAT:93-101):
     export SLAM_TOOLBOX_OVERLAY=$HOME/src/slam_toolbox_ws_extfix/install
     python3 experiments/corpus/build_offline.py \\
         --bag experiments/logs/b2maps/b2maps_k0 --robot 0 \\
-        --prefix b3test_b2rebuild --folder experiments/logs/b3test [--dry-run]
+        --prefix b3test_b2rebuild --folder experiments/logs/b3test [--dry-run] \\
+        [--world-path <room>.sdf]
 
 --dry-run runs the preflight and lists the planned builds, as BAT's does
 (BAT:103-105); nothing is checked, stripped or replayed.
+
+A GENERATED ROOM (SPEC_b3_step2 v1.1, amendment 1, rulings 1.8, 1.11).
+--world-path names the room's world file. Its pair is loaded, and refused at
+exit 2 if it does not hold together, before anything runs or is written. CRB
+then gets --world-path where it got --spawn-rev 08617b2, and the summary
+records spawn_rev null and a room block with both files' paths and sha256s. A
+corpus input (a bag, prefix or folder named b3_..., or a path under
+experiments/logs/b3/) without --world-path is refused the same way. Without
+--world-path, CRB's command line and the summary are what they were.
 """
 
 from __future__ import annotations
@@ -92,9 +103,15 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
+
+# A generated room's pair, read as CRB reads it (SPEC_b3_step2 v1.1, amendment
+# 1, ruling 1.8). bag_overlap needs no ROS.
+sys.path.insert(0, os.path.join(REPO_ROOT, 'experiments', 'analysis'))
+from bag_overlap import add_world_argument, room_from_args  # noqa: E402
 
 # ── fixed settings: BAT's, none of them a flag ──────────────────────────────
 CUTS = (60, 120, 240, 1200)            # S2 §1.9; BAT's README cuts (BAT:200-201)
@@ -683,7 +700,10 @@ class Builder:
     def __init__(self, bag: str, robot: int, prefix: str, folder: str, proc, out: Out,
                  environ: dict | None = None, mapdir: str = MAPDIR,
                  slamlogs: str = SLAMLOGS, expected_lib_sha: str = EXTFIX_LIB_SHA,
-                 batch_log: str | None = None):
+                 batch_log: str | None = None, room=None):
+        # room: bag_overlap.load_room()'s Room for a generated room, its paths
+        # as CRB is to be given them; None, the knowledge world (ruling 1.8).
+        self.room = room
         self.bag = bag
         self.k = robot
         self.prefix = prefix
@@ -717,7 +737,13 @@ class Builder:
         say(f'  run            {self.run}  (prefix {self.prefix})')
         say(f'  folder         {self.folder}')
         say(f"  cuts           {' '.join(map(str, CUTS))} s of sim")
-        say(f'  spawn-rev      {SPAWN_REV} (fixed, BAT:118)')
+        if self.room is None:
+            say(f'  spawn-rev      {SPAWN_REV} (fixed, BAT:118)')
+        else:
+            say(f'  world          {self.room.world} (sha256 '
+                f'{self.room.world_sha256[:16]})')
+            say(f'  spawns         {self.room.source()}; CRB gets --world-path '
+                'in place of --spawn-rev (S2 v1.1 ruling 1.8)')
         say(f'  determinism    DETERMINISTIC={DET_MODE} (fixed, BAT:133)')
         say('  travel gate    on (BAT:170, as B2\'s extfix maps were built)')
         say(f'  replay         SCAN_MATCHING={SCAN_MATCHING} '
@@ -833,7 +859,8 @@ class Builder:
             'bag': self.bag, 'robot': self.k, 'prefix': self.prefix,
             'folder': self.folder, 'run': self.run, 'batch_log': self.batch_log,
             'settings': {
-                'cuts': list(CUTS), 'spawn_rev': SPAWN_REV,
+                'cuts': list(CUTS),
+                'spawn_rev': SPAWN_REV if self.room is None else None,
                 'deterministic': DET_MODE, 'travel_gate': TRAVEL_GATE,
                 'scan_matching': SCAN_MATCHING, 'free_space_relay': FREE_SPACE_RELAY,
                 'ref_min_sim': REF_MIN_SIM, 'max_builds_per_cut': MAX_BUILDS,
@@ -844,7 +871,28 @@ class Builder:
             'status': 'running', 'exit_code': None, 'message': None,
             'cuts': [],
         }
+        if self.room is not None:
+            # After 'settings', and only in a room: without one the summary
+            # keeps its keys (ruling 1.8).
+            items = list(self.summary.items())
+            at = [key for key, _ in items].index('settings') + 1
+            self.summary = dict(items[:at] + [('room', self.room_record())]
+                                + items[at:])
         self.write_summary()
+
+    def room_record(self) -> dict:
+        """Both files of the room's pair, by path and sha256 (ruling 1.8)."""
+        return {'world': str(self.room.world),
+                'world_sha256': self.room.world_sha256,
+                'truth': str(self.room.truth),
+                'truth_sha256': self.room.truth_sha256}
+
+    def crb_world_args(self) -> list[str]:
+        """What tells CRB the run's world: BAT's spawn rev, or the room's
+        world file in its place (ruling 1.8)."""
+        if self.room is None:
+            return ['--spawn-rev', SPAWN_REV]
+        return ['--world-path', str(self.room.world)]
 
     def write_summary(self) -> None:
         if self.summary is not None:
@@ -920,7 +968,7 @@ class Builder:
         say(f'  [1/4] check_run_bag.py --min-sim {cut}')
         rc, text = self.proc.run(
             ['python3', CHECK, '--bag', self.bag, '--robot', str(self.k),
-             '--spawn-rev', SPAWN_REV, '--min-sim', str(cut)], n['check_log'])
+             *self.crb_world_args(), '--min-sim', str(cut)], n['check_log'])
         verdicts = check_verdicts(text)
         entry['check'].update(exit=rc, verdicts=verdicts)
         for c in ('C1', 'C2', 'C3', 'C4'):                        # BAT:761-765
@@ -1005,7 +1053,7 @@ class Builder:
             log = n['ref_check_log']                              # BAT:788-793
             _rc, text = self.proc.run(
                 ['python3', CHECK, '--bag', self.bag, '--robot', str(self.k),
-                 '--spawn-rev', SPAWN_REV, '--min-sim', str(REF_MIN_SIM)], log)
+                 *self.crb_world_args(), '--min-sim', str(REF_MIN_SIM)], log)
             ref = parse_ref_start(text)                           # BAT:794-798
             if ref is None:
                 self._stop_run(entry, f'{self.run}: --min-sim {REF_MIN_SIM} printed '
@@ -1251,16 +1299,24 @@ def main(argv: list[str] | None = None) -> int:
                     help='where bags and logs go, inside experiments/logs/')
     ap.add_argument('--dry-run', action='store_true',
                     help='preflight and plan only; nothing is built')
+    add_world_argument(ap)
     args = ap.parse_args(argv)
     full_argv = sys.argv if argv is None else [sys.argv[0]] + list(argv)
     problems = argument_problems(args.robot, args.prefix, args.folder, full_argv)
     if problems:
         ap.error('; '.join(problems))                              # exit 2
 
+    # The room's pair, loaded before anything runs or is written, or refused
+    # at exit 2; None for the knowledge world (rulings 1.8, 1.11).
+    room = room_from_args(args, {}, inputs=(args.bag, args.prefix, args.folder))
+
     # Paths resolved against the caller's directory, then written repo-relative
     # with the repo root as the working directory, as BAT runs (BAT:109-113).
     bag = repo_relative(args.bag)
     folder = repo_relative(args.folder)
+    if room is not None:
+        room = room._replace(world=Path(repo_relative(str(room.world))),
+                             truth=Path(repo_relative(str(room.truth))))
     os.chdir(REPO_ROOT)
     os.makedirs(folder, exist_ok=True)                             # BAT:280
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -1269,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         builder = Builder(bag, args.robot, args.prefix, folder, Proc(out), out,
-                          batch_log=batch_log)
+                          batch_log=batch_log, room=room)
         return execute(builder, args.dry_run)
     finally:
         out.close()

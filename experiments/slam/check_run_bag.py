@@ -23,11 +23,22 @@ crashing: one missing topic should not hide the state of the other two.
 Usage:
     source /opt/ros/jazzy/setup.bash
     python3 experiments/slam/check_run_bag.py --bag <dir> --robot K \
-        [--spawn-rev 08617b2] [--min-sim 2400]
+        [--spawn-rev 08617b2 | --world-path <room>.sdf] [--min-sim 2400]
 
 Reading a bag needs the ROS environment, so rosbag2_py is imported inside the
 function that uses it -- the convention bag_overlap.py and
 fit_world_transform.py already follow.
+
+A GENERATED ROOM (SPEC_b3_step2 v1.1, amendment 1, rulings 1.1-1.4, 1.11).
+--world-path names a room's world file; C2 and C3 then take the spawns from
+the truth file beside it (<stem>.truth.json), C2's header names that file,
+and C2's spawn line reads "truth-file spawn" where it read "DOT_POSES": no
+line names DOT_POSES or a git revision as the spawn source.
+The pair is checked by bag_overlap.load_room() and refused at exit 2 before
+the bag is opened, as are --spawn-rev given with --world-path and a corpus
+bag (a b3_ name, or a path under experiments/logs/b3/) given without it.
+Without --world-path nothing changes: the spawns are DOT_POSES at --spawn-rev,
+08617b2 when it is not given, and the output is byte for byte what it was.
 """
 
 from __future__ import annotations
@@ -44,10 +55,18 @@ sys.path.insert(0, str(REPO_ROOT / 'experiments' / 'analysis'))
 
 from bag_overlap import (  # noqa: E402
     NUM_ROBOTS,
+    add_world_argument,
     die,
     read_first_truth_poses,
     resolve_spawn_poses,
+    room_from_args,
 )
+
+# --spawn-rev's value when neither it nor --world-path is given: the b18 era,
+# which every B2 bag was recorded in (experiments/runs/b2maps/README.md).
+# The option itself defaults to None so that giving it beside --world-path can
+# be refused (SPEC_b3_step2 v1.1, amendment 1, ruling 1.2).
+SPAWN_REV_DEFAULT = '08617b2'
 
 # ── C2/C3 tolerances ─────────────────────────────────────────────────────────
 # Tighter than bag_overlap's SPAWN_TOL_M (0.05), deliberately. That one gates
@@ -530,9 +549,11 @@ def main() -> int:
     ap.add_argument('--bag', required=True, help='bag directory to check')
     ap.add_argument('--robot', type=int, required=True,
                     help='the explorer K this bag was recorded for')
-    ap.add_argument('--spawn-rev', default='08617b2',
+    ap.add_argument('--spawn-rev', default=None,
                     help='git rev whose DOT_POSES gives the spawn poses '
-                         '(default %(default)s, the b18 era)')
+                         f'(default {SPAWN_REV_DEFAULT}, the b18 era). Not '
+                         'with --world-path')
+    add_world_argument(ap)
     # --budget is the original spelling and stays live: it is what
     # experiments/runs/b2maps/README.md tells people to leave alone, and
     # removing it would turn that instruction into an error. Both names set
@@ -546,6 +567,25 @@ def main() -> int:
 
     if not 0 <= args.robot < NUM_ROBOTS:
         die(f'--robot {args.robot} is out of range 0..{NUM_ROBOTS - 1}')
+    # The room, or None for the knowledge world. Every refusal (exit 2) comes
+    # here, before the bag is opened.
+    room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
+                          inputs=(args.bag,))
+    if room is None and args.spawn_rev is None:
+        args.spawn_rev = SPAWN_REV_DEFAULT
+    spawn_source = (room.source() if room is not None
+                    else f'DOT_POSES @ {args.spawn_rev}')
+    # C2's label for the spawn it compares with. In a room no line names
+    # DOT_POSES or a git revision as the spawn source.
+    spawn_label = 'DOT_POSES' if room is None else 'truth-file spawn'
+
+    def spawn_table():
+        # Read where C2 and C3 read it, so that without a room every call and
+        # every failure falls exactly where it did.
+        if room is not None:
+            return room.spawns
+        return resolve_spawn_poses(args.spawn_rev)
+
     bag = Path(args.bag)
     k = args.robot
 
@@ -577,25 +617,30 @@ def main() -> int:
     # ── C2 SPAWN ──
     print(f'C2 SPAWN -- robot_{k} first truth pose within '
           f'{SPAWN_TOL_M * 100:.0f} cm and {SPAWN_TOL_DEG} deg of '
-          f'DOT_POSES @ {args.spawn_rev}')
+          f'{spawn_source}')
     if counts.get(pose_topic, 0) == 0:
         print(f'  {pose_topic} is missing (C1), so there is no first truth '
               'pose to test')
         print('  -> NOT EVALUATED\n')
         results['C2'] = None
     else:
-        spawn = resolve_spawn_poses(args.spawn_rev)
+        spawn = spawn_table()
         first_pose, _max_disp = read_first_truth_poses(bag)
         x, y, yaw = first_pose[k]
         # resolve_spawn_poses drops the DOT_POSES yaw and verifies the launch
         # file passes no '-Y' at that revision, so the spawn yaw IS zero and
         # the angular half of this check is "truth yaw within tolerance of 0".
-        # It is a real check only because of that verification.
+        # It is a real check only because of that verification. A room's
+        # truth file is held to the same: load_room() refuses a spawn yaw
+        # more than 1e-9 rad from 0. In a room the spawn line is labelled
+        # "truth-file spawn" rather than "DOT_POSES", with the same numbers,
+        # so a room's output differs from the knowledge world's in C2's
+        # header and this one label (amendment 1, ruling 1.5).
         d = math.hypot(x - spawn[k][0], y - spawn[k][1])
         dyaw = abs(math.degrees(_wrap(yaw)))
         ok = d <= SPAWN_TOL_M and dyaw <= SPAWN_TOL_DEG
         print(f'  truth     ({x:+.3f}, {y:+.3f}) yaw {math.degrees(yaw):+.2f} deg')
-        print(f'  DOT_POSES ({spawn[k][0]:+.3f}, {spawn[k][1]:+.3f}) yaw +0.00 deg')
+        print(f'  {spawn_label} ({spawn[k][0]:+.3f}, {spawn[k][1]:+.3f}) yaw +0.00 deg')
         print(f'  off by    {d:.3f} m ({d * 100:.2f} cm), {dyaw:.2f} deg')
         if not ok:
             print('  recording began after robot K had already moved.')
@@ -612,7 +657,7 @@ def main() -> int:
         print('  -> NOT EVALUATED\n')
         results['C3'] = None
     else:
-        spawn = resolve_spawn_poses(args.spawn_rev)
+        spawn = spawn_table()
         ok, lines = check_prologue(bag_start, cmds, poses, spawn[k])
         for line in lines:
             print(line)
