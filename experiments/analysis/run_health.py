@@ -36,6 +36,23 @@ Why this exists (2026-09-20):
   Neither gate uses the SLAM map. They read the explorer's log and Gazebo's
   ground truth, so a run that maps badly cannot flatter itself on either.
 
+A GENERATED ROOM (SPEC_b3_step2 v1.2, amendment 1, rulings 1.1-1.4 and 1.11;
+amendment 2, rulings 2.3 and 2.6). --world-path names a room's world file, and
+bag_overlap.load_room() reads the truth file beside it (<stem>.truth.json),
+refusing a pair that does not hold together. COVERAGE's boundary walls are then
+the truth file's walls of the four names below, and R4/R5's anchor is the
+truth file's spawn of robot K. Two lines change, and no other: R4's anchor line
+reads "truth-file spawn" where it reads "spawn", and COVERAGE's boundary-walls
+line names the truth file where it names knowledge_world.sdf. No line names
+DOT_POSES or a git revision as the spawn source. A truth file without the four
+boundary walls, --spawn-rev beside --world-path, and a corpus input (a b3_
+name, or a path under experiments/logs/b3/, given to --log, --baseline-log,
+--bag or --save-map) without --world-path are refused at exit 2, before any
+bag, log or output is opened. The launch file is still read for the lidar
+range and the PosePublisher rate, as below. Without --world-path nothing
+changes: knowledge_world.sdf, DOT_POSES at --spawn-rev (08617b2 when not
+given), and the same output, line for line.
+
 Usage (ROS sourced only for --bag; --log needs nothing):
     python3 experiments/analysis/run_health.py --log <explore.log>
     python3 experiments/analysis/run_health.py --bag <bag dir> --robot 0
@@ -45,13 +62,16 @@ Usage (ROS sourced only for --bag; --log needs nothing):
         [--parked 1]
     python3 experiments/analysis/run_health.py --bag B --robot 0 \
         --save-map experiments/maps/<name>
+    python3 experiments/analysis/run_health.py --log L --bag B --robot 0 \
+        --truth-tf --world-path worlds/gen/<room>.sdf
 
 Exit status:
 
     0  every gate that ran passed, and none was skipped
     1  a gate FAILED. Also what bag_overlap.die() exits with, so a bad input
        and a bad run share a code; the output says which.
-    2  argparse rejected the command line
+    2  argparse rejected the command line, or a --world-path pair, or an
+       input beside it, was refused (a "REFUSED:" line)
     3  nothing failed, but a gate could not run. NOT EVALUATED is not a pass:
        a bag too short to place the analysis window, or a log with no bag
        beside it, must not be read as green by anything chaining on the
@@ -81,9 +101,12 @@ sys.path.insert(0, str(REPO_ROOT / 'experiments' / 'slam'))
 from bag_overlap import (  # noqa: E402
     NUM_ROBOTS,
     WORLD_SDF,
+    add_world_argument,
     die,
     dist_to_nearest_wall,
+    refuse,
     resolve_spawn_poses,
+    room_from_args,
     world_walls_named,
 )
 
@@ -123,6 +146,11 @@ LAUNCH_FILE = (REPO_ROOT / 'ros2_ws' / 'src' / 'nsk_swarm' / 'launch'
 # pick up a maze wall if the world were ever edited, and this criterion is
 # specifically about the perimeter the e0 explorer never reached.
 BOUNDARY_WALLS = ('wall_north', 'wall_south', 'wall_east', 'wall_west')
+
+# The launch revision whose DOT_POSES gives R4's anchor when neither
+# --spawn-rev nor --world-path is given: the b18/b2maps era. In a room the
+# truth file's spawns stand in for it, and --spawn-rev is refused.
+SPAWN_REV = '08617b2'
 
 # gz-sim 8's DiffDrive default, used when the model sets no
 # <odom_publish_frequency> -- which the stock burger does not; see rate_facts().
@@ -491,8 +519,22 @@ def rate_facts() -> dict:
     }
 
 
-def boundary_rects() -> list[tuple[float, float, float, float]]:
-    """The four outer boundary walls, from knowledge_world.sdf."""
+def boundary_rects(room=None) -> list[tuple[float, float, float, float]]:
+    """The four outer boundary walls, from knowledge_world.sdf.
+
+    `room` is a generated room's pair, as bag_overlap.load_room() returns it
+    (SPEC_b3_step2 v1.2, amendment 1): the walls of the same four names then
+    come from its truth file, and a truth file without them is refused at
+    exit 2. None, the default, reads knowledge_world.sdf exactly as before.
+    """
+    if room is not None:
+        by_name = dict(room.walls)
+        missing = [n for n in BOUNDARY_WALLS if n not in by_name]
+        if missing:
+            refuse(f'{room.truth} has no wall(s) {missing}; the outer boundary '
+                   'cannot be identified, so the coverage criterion has no '
+                   'target')
+        return [by_name[n] for n in BOUNDARY_WALLS]
     by_name = dict(world_walls_named())
     missing = [n for n in BOUNDARY_WALLS if n not in by_name]
     if missing:
@@ -1352,7 +1394,7 @@ def truth_gaps(truth, truth_hz: float):
 
 def report_truth_tf(robot: int, anchor, truth, tf_pairs, wheel,
                     truth_hz: float, window: dict | None,
-                    window_why: str | None = None) -> bool | None:
+                    window_why: str | None = None, room=None) -> bool | None:
     """R4 and R5 together: the transform IS the truth, and the wheel odometry
     is still the wheel's.
 
@@ -1386,9 +1428,16 @@ def report_truth_tf(robot: int, anchor, truth, tf_pairs, wheel,
     R5 is the C4 discriminator from rewrite_odom_from_truth, pointed the other
     way: if /robot_K/odom had quietly become a copy of the truth, the two yaw
     series would agree and this run would prove nothing about odometry.
+
+    `room` is the generated room whose truth file gave `anchor`, as
+    bag_overlap.load_room() returns it. With one, the anchor line reads
+    "truth-file spawn" where it reads "spawn", the numbers unchanged, on every
+    path below, passing or failing (SPEC_b3_step2 v1.2, amendment 2, rulings
+    2.3 and 2.6). Without one, every line is as before.
     """
+    label = 'spawn' if room is None else 'truth-file spawn'
     print('R4 THE TRANSFORM IS THE TRUTH')
-    print(f'  anchor A = spawn of robot_{robot}: ({anchor[0]:+.4f}, '
+    print(f'  anchor A = {label} of robot_{robot}: ({anchor[0]:+.4f}, '
           f'{anchor[1]:+.4f}, {math.degrees(anchor[2]):+.4f} deg)')
     if window is None:
         print(f'  NO ANALYSIS WINDOW: {window_why}')
@@ -2094,11 +2143,16 @@ def _print_attribution(hit: dict) -> None:
 
 
 def report_coverage(bag: Path, robot: int, xy, rects, reach: float,
-                    reach_src: str) -> bool:
+                    reach_src: str, room=None) -> bool:
+    """COVERAGE. `room` is the generated room whose truth file gave `rects`:
+    the boundary-walls line then names that file where it names
+    knowledge_world.sdf (SPEC_b3_step2 v1.2, amendment 2, ruling 2.6), on the
+    passing path and the failing one. Without one, every line is as before."""
+    where = WORLD_SDF.name if room is None else room.source()
     print('COVERAGE -- the true trajectory reaches the outer boundary')
     print(f'  lidar maximum range {reach:.2f} m  ({reach_src})')
     print(f'  boundary walls      {", ".join(BOUNDARY_WALLS)}  '
-          f'({WORLD_SDF.name})')
+          f'({where})')
     print(f'  truth samples       {len(xy)}  from /model/robot_{robot}/pose')
 
     if len(xy) == 0:
@@ -2169,9 +2223,10 @@ def main() -> int:
                          'the bag to STEM.pgm, STEM.png and STEM.yaml and '
                          'report its known extent and cell counts. Give the '
                          'path WITHOUT an extension.')
-    ap.add_argument('--spawn-rev', default='08617b2',
+    ap.add_argument('--spawn-rev', default=None,
                     help='git rev whose DOT_POSES gives the anchor '
-                         '(default %(default)s, the b18/b2maps era)')
+                         f'(default {SPAWN_REV}, the b18/b2maps era). Not '
+                         'with --world-path')
     ap.add_argument('--rig-lag', action='store_true',
                     help='also run R10: the consumer-seen staleness of robot '
                          'K\'s odom -> base_footprint link inside the window, '
@@ -2189,6 +2244,7 @@ def main() -> int:
                          'from (default %(default)s, the b2maps cut). Same '
                          'name and meaning as check_run_bag.py\'s --min-sim, '
                          'whose own default is 2400.')
+    add_world_argument(ap)
     args = ap.parse_args()
 
     if not args.log and not args.bag:
@@ -2208,6 +2264,19 @@ def main() -> int:
             'robot, one still on DiffDrive, as its control')
     if (args.tf_rates or args.save_map) and not args.bag:
         ap.error('--tf-rates and --save-map read the bag, so both need --bag')
+
+    # The room, or None for the knowledge world. Every refusal (exit 2) comes
+    # here, before any bag, log or output is opened: a pair that does not hold
+    # together or lacks the four boundary walls, --spawn-rev with
+    # --world-path, and a corpus input without --world-path.
+    room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
+                          inputs=(args.log, args.baseline_log, args.bag,
+                                  args.save_map))
+    if room is None and args.spawn_rev is None:
+        args.spawn_rev = SPAWN_REV
+    # In a room COVERAGE's walls are settled now, before anything is read.
+    # Without one they are read where COVERAGE runs, as before.
+    room_rects = None if room is None else boundary_rects(room)
 
     facts = rate_facts()
     print(f'transform rate being replaced: DiffDrive '
@@ -2279,12 +2348,14 @@ def main() -> int:
             tf_rate(stamps[pair_p], sim_span), facts, sim_span, seen)
 
     if args.bag and args.truth_tf:
-        spawn = resolve_spawn_poses(args.spawn_rev)
+        # In a room the truth file's spawns, and no DOT_POSES is read from git.
+        spawn = (resolve_spawn_poses(args.spawn_rev) if room is None
+                 else room.spawns)
         sx, sy = spawn[args.robot]
         truth, tf_pairs, wheel, _ = read_truth_tf_series(args.bag, args.robot)
         results['R4/R5'] = report_truth_tf(
             args.robot, (sx, sy, 0.0), truth, tf_pairs, wheel,
-            facts['truth_hz'], window, window_why)
+            facts['truth_hz'], window, window_why, room=room)
 
     if args.bag and args.rig_lag:
         from attribute_tf_drop import nav2_params_path, tolerance_facts
@@ -2314,7 +2385,8 @@ def main() -> int:
         reach, reach_src = lidar_max_range()
         results['COVERAGE'] = report_coverage(
             args.bag, args.robot, read_truth_xy(args.bag, args.robot),
-            boundary_rects(), reach, reach_src)
+            boundary_rects() if room is None else room_rects, reach, reach_src,
+            room=room)
 
     failed = [k for k, v in results.items() if v is False]
     skipped = [k for k, v in results.items() if v is None]

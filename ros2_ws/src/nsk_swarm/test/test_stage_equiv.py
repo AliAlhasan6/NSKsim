@@ -341,7 +341,8 @@ def test_a_failed_preflight_runs_and_writes_nothing(tmp_path, monkeypatch, capsy
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize('argv', [[], ['--tool', 'rh'], ['--tool', 'crb', '--cut', '60'],
+@pytest.mark.parametrize('argv', [[], ['--tool', 'bo'], ['--tool', 'crb', '--cut', '60'],
+                                  ['--tool', 'rh', '--cut', '60'],
                                   ['--tool', 'fwt', '--k', '5'],
                                   ['--tool', 'fwt', '--cut', '100']])
 def test_usage_errors_exit_2(argv, tmp_path, monkeypatch, capsys):
@@ -769,12 +770,12 @@ def test_gw_takes_cut_and_its_preflight_refuses_before_anything(tmp_path, monkey
 
 @pytest.mark.parametrize('argv', [['--tool', 'crb', '--base-rev', 'HEAD'],
                                   ['--tool', 'fwt', '--base-rev', 'HEAD']])
-def test_base_rev_is_for_gw_only(argv, tmp_path, monkeypatch, capsys):
+def test_base_rev_is_for_gw_and_rh_only(argv, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(se, 'OUT_ROOT', tmp_path)
     with pytest.raises(SystemExit) as exc:
         se.main(argv, now=NOW)
     assert exc.value.code == 2
-    assert '--base-rev is for --tool gw' in capsys.readouterr().err
+    assert '--base-rev is for --tool gw and rh' in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
 
 
@@ -933,7 +934,7 @@ def test_written_outside_names_new_files_and_links_only(tmp_path):
     assert se.written_outside(root, skip, time.time_ns() + 10**12) == []
 
 
-@pytest.mark.parametrize('tool', ['crb', 'fwt', 'gw'])
+@pytest.mark.parametrize('tool', ['crb', 'fwt', 'gw', 'rh'])
 def test_every_tool_fails_on_a_file_written_outside_its_folder(tool, tmp_path, capsys):
     root = tmp_path / 'experiments'
     folder = root / 'logs' / 'b3test' / f'equiv_{tool}_x'
@@ -944,7 +945,7 @@ def test_every_tool_fails_on_a_file_written_outside_its_folder(tool, tmp_path, c
     check.outside_writes(root)
     (first,) = check.record['comparisons']
     assert first['result'] == 'PASS' and first['files'] == []
-    assert ('gated' in first) == (tool == 'gw')
+    assert ('gated' in first) == (tool in ('gw', 'rh'))
     (root / 'stray.txt').write_text('')
     check.outside_writes(root)
     last = check.record['comparisons'][-1]
@@ -972,3 +973,447 @@ def test_stage_equivs_imports_write_no_bytecode(tmp_path):
     assert not (corpus / '__pycache__').exists()
     probe('')
     assert (corpus / '__pycache__').is_dir()                  # the control
+
+
+# ─────────────────────────── --tool rh (b4) ──────────────────────────────────
+# S2 v1.2, amendment 2, rulings 2.2, 2.4 and 2.6. RH's output is lines, so
+# its gates compare lines: R7's output-path lines excused by pattern when each
+# names its own run's --save-map, and in a room exactly R4's anchor line and
+# COVERAGE's boundary-walls line besides.
+
+TRUTH_SHA = hashlib.sha256(
+    Path(REPO_ROOT, 'worlds/gen/room_knowledge.truth.json').read_bytes()).hexdigest()
+ALL_PASS = dict.fromkeys(('R9', 'R2', 'R4/R5', 'R10', 'R7', 'COVERAGE'), 'PASS')
+
+
+def rh_out(stem, room_sha=None, verdicts=None, code=0,
+           anchor='0: (+0.8600, +0.2800, +0.0000 deg)', r4='  compared  10  transforms',
+           r10=True):
+    """RH's output, abridged, as its sections print it."""
+    verdicts = ALL_PASS if verdicts is None else verdicts
+    lines = ['transform rate being replaced: DiffDrive 50 Hz', '',
+             'R4 THE TRANSFORM IS THE TRUTH',
+             (se.RH_ANCHOR_ROOM if room_sha else se.RH_ANCHOR) + anchor,
+             r4, '  -> PASS', '',
+             *(['R10 IS THE RIG TRANSFORM ON TIME FOR THE CONSUMERS THAT READ IT?',
+                '  -> PASS', ''] if r10 else []),
+             'R7 THE FINAL MAP, OUT OF THE BAG',
+             f'  wrote  {stem}.pgm', f'         {stem}.png', f'         {stem}.yaml',
+             f'  check it independently: python3 experiments/analysis/pgm_extent.py {stem}.pgm',
+             '  -> PASS', '',
+             'COVERAGE -- the true trajectory reaches the outer boundary',
+             se.rh_walls_room(room_sha) if room_sha else se.RH_WALLS,
+             '  -> PASS', '', '=' * 70,
+             *(f'  {g:<10}{v}' for g, v in verdicts.items()),
+             *([f'exit {code}'] if code is not None else []), '=' * 70]
+    return '\n'.join(lines) + '\n'
+
+
+def test_rh_argv_is_rdms_line():
+    assert se.rh_argv(2) == [
+        'python3', 'experiments/analysis/run_health.py',
+        '--log', 'experiments/logs/b2maps/b2maps_k2_explore.log',
+        '--baseline-log', 'experiments/logs/b2maps/b2maps_e0_explore.log',
+        '--bag', 'experiments/logs/b2maps/b2maps_k2', '--robot', '2',
+        '--truth-tf', '--tf-rates', '--min-sim', '1200', '--rig-lag',
+        '--save-map', 'experiments/maps/b2maps_k2_online_robot2']
+    assert se.rh_argv(2, 'x/y')[-2:] == ['--save-map', 'x/y']
+    assert se.with_world_path(se.rh_argv(0))[-2:] == [
+        '--world-path', 'worlds/gen/room_knowledge.sdf']
+    assert se.rh_stored_log(4) == 'experiments/logs/b2maps/b2maps_k4_health.log'
+    assert se.rh_base_inputs() == ['experiments/logs/b2maps']
+    assert se.RH_WRITES == ('experiments/maps',)
+
+
+def test_settle_rh_on_rdm_itself_and_a_moved_one():
+    rdm = Path(REPO_ROOT, se.RDM).read_text()
+    assert se.settle_rh(rdm) == []
+    lines = rdm.split('\n')
+
+    def changed(n, new):
+        return '\n'.join(lines[:n - 1] + [new] + lines[n:])
+    got = se.settle_rh(changed(490, '    --truth-tf --tf-rates --min-sim 1200 \\'))
+    assert got == ["RDM:486-491 is not the run_health.py line this check runs: "
+                   "RDM:490 reads '    --truth-tf --tf-rates --min-sim 1200 \\\\'"]
+    assert se.settle_rh(changed(241, 'LOGS=experiments/logs/b3')) == [
+        "RDM:241 reads 'LOGS=experiments/logs/b3', not 'LOGS=experiments/logs/b2maps'"]
+    assert 'RDM:509 is not the gate table line' in se.settle_rh(
+        changed(509, '| R9 | k2 fails |'))[0]
+    shifted = se.settle_rh('\n' + rdm)                  # every cited line moved
+    assert len(shifted) == 6 and shifted[0].startswith('RDM:486-491 is not')
+
+
+def test_settle_rh_stored():
+    log = rh_out(se.rh_save_map(1), r10=False, code=None).replace('\n\nR4 ', (
+        '\n\nbaseline: experiments/logs/b2maps/b2maps_e0_explore.log (98.96 min)\n'
+        'R9 TF TIMING HEALTH\nR2 ONE OWNER PER FRAME PAIR\n\nR4 '))
+    log = log.replace('  -> PASS\n\n===', '  truth samples       47043  from '
+                      '/model/robot_1/pose\n  -> PASS\n\n===')
+    assert se.settle_rh_stored(log, 1) == []
+    assert se.settle_rh_stored(log, 2) == [
+        "it has no R7's map '  wrote  experiments/maps/b2maps_k2_online_robot2.pgm'",
+        "its COVERAGE does not read robot_2's truth ('from /model/robot_2/pose')"]
+    assert se.settle_rh_stored(log.replace('R2 ONE', 'R2 TWO'), 1) == [
+        "it has no R2 section 'R2 ONE OWNER PER FRAME PAIR'"]
+
+
+def test_rh_verdicts_reads_the_closing_block():
+    assert se.rh_verdicts(rh_out('m')) == (ALL_PASS, 0)
+    out = rh_out('m', verdicts=dict(ALL_PASS, R10='NOT EVALUATED'), code=3).replace(
+        'exit 3', '\nno gate failed, but R10 could not run -- the run is not '
+        'verified, and this is not a pass\nexit 3')
+    assert se.rh_verdicts(out) == (dict(ALL_PASS, R10='NOT EVALUATED'), 3)
+    assert se.rh_verdicts(rh_out('m', code=None))[1] is None     # B2's logs print no exit
+    assert se.rh_verdicts('REFUSED: x\n') == (None, None)
+
+
+def test_compare_rh_verdicts():
+    want = se.RH_EXPECTED[0]
+    assert want == {'verdicts': ALL_PASS, 'exit': 0}
+    assert all(se.RH_EXPECTED[k] == want for k in range(5))
+    ok, detail = se.compare_rh_verdicts(ALL_PASS, 0, 0, want)
+    assert ok and detail == ('R9, R2, R4/R5, R10, R7, COVERAGE PASS, exit 0, as ruling '
+                             '2.2 has them (RDM:507-515)')
+    for verdicts, printed, code, says in (
+            (dict(ALL_PASS, R9='FAIL'), 1, 1,
+             'R9 FAIL, not PASS; printed exit 1, not 0; exit code 1, not 0'),
+            ({g: v for g, v in ALL_PASS.items() if g != 'R10'}, 0, 0, 'R10 absent, not PASS'),
+            (dict(ALL_PASS, R11='PASS'), 0, 0, 'R11 PASS, not absent'),
+            (ALL_PASS, 0, 3, 'exit code 3, not 0'),
+            (None, None, 2, 'no closing verdict block; printed exit None, not 0')):
+        ok, detail = se.compare_rh_verdicts(verdicts, printed, code, want)
+        assert not ok
+        assert detail.startswith('verdicts differ from RDM:507-515: stop for chat: ')
+        assert says in detail, detail
+    assert set(se.RH_EXPECTED_SOURCES) == {*ALL_PASS, 'exit'}
+
+
+def test_rh_lines_base_vs_no_world():
+    stems = ('experiments/maps/b2maps_k0_online_robot0', 'equiv/noworld/b2maps_k0_online_robot0')
+    a, b = rh_out(stems[0]), rh_out(stems[1])
+    assert se.compare_rh_lines(a, a, stems) == (True, 'equal line for line (30 lines)')
+    ok, detail = se.compare_rh_lines(a, b, stems)
+    assert ok and detail == (
+        "equal line for line (30 lines) but line 12 (R7's wrote line (pgm)), line 13 "
+        "(R7's wrote line (png)), line 14 (R7's wrote line (yaml)), line 15 (R7's "
+        "check-it line)")
+    # Excused only with each run's own --save-map, in that order.
+    assert not se.compare_rh_lines(a, b, stems[::-1])[0]
+    assert not se.compare_rh_lines(a, rh_out('elsewhere/m'), stems)[0]
+    # Any other line, a room's lines included, may not differ.
+    ok, detail = se.compare_rh_lines(a, rh_out(stems[1], r4='  compared  11  transforms'),
+                                     stems)
+    assert not ok and detail.startswith('1 line(s) differ besides the excused ones, '
+                                        'first line 5:')
+    assert not se.compare_rh_lines(a, rh_out(stems[1], room_sha=TRUTH_SHA), stems)[0]
+    assert se.compare_rh_lines(a, rh_out(stems[1], r10=False), stems) == (
+        False, '31 and 28 lines')
+
+
+def test_rh_lines_world_vs_no_world():
+    stems = ('e/noworld/m', 'e/world/m')
+    a, b = rh_out(stems[0]), rh_out(stems[1], room_sha=TRUTH_SHA)
+    ok, detail = se.compare_rh_lines(a, b, stems, TRUTH_SHA)
+    assert ok, detail
+    assert detail.startswith("equal line for line (30 lines) but line 4 (R4's anchor line), "
+                             "line 12 (R7's wrote line (pgm))")
+    assert detail.endswith("line 19 (COVERAGE's boundary-walls line)")
+    excused, other = se.rh_line_differences(a, b, stems, TRUTH_SHA)
+    assert other == [] and [d['line'] for d in excused] == [4, 12, 13, 14, 15, 19]
+    assert excused[0] == {'line': 4, 'kind': "R4's anchor line",
+                          'first': '  anchor A = spawn of robot_0: (+0.8600, +0.2800, +0.0000 deg)',
+                          'second': '  anchor A = truth-file spawn of robot_0: '
+                                    '(+0.8600, +0.2800, +0.0000 deg)'}
+    assert se.rh_walls_room(TRUTH_SHA) == (
+        '  boundary walls      wall_north, wall_south, wall_east, wall_west  (truth file '
+        f'worlds/gen/room_knowledge.truth.json (sha256 {TRUTH_SHA[:12]}…))')
+    # Exactly the two room lines: neither may be missing, and each is
+    # relabelled with the rest of the line equal.
+    no_walls = b.replace(se.rh_walls_room(TRUTH_SHA), se.RH_WALLS)
+    ok, detail = se.compare_rh_lines(a, no_walls, stems, TRUTH_SHA)
+    assert not ok and detail == ('the room\'s lines are ["R4\'s anchor line"]: it must '
+                                 "change exactly R4's anchor line and COVERAGE's "
+                                 'boundary-walls line (S2 v1.2, ruling 2.6)')
+    assert not se.compare_rh_lines(a, rh_out(stems[1]), stems, TRUTH_SHA)[0]
+    moved = rh_out(stems[1], room_sha=TRUTH_SHA, anchor='0: (+1.5000, +0.3000, +0.0000 deg)')
+    assert not se.compare_rh_lines(a, moved, stems, TRUTH_SHA)[0]
+    assert not se.compare_rh_lines(a, rh_out(stems[1], room_sha='0' * 64), stems,
+                                   TRUTH_SHA)[0]
+
+
+def test_rh_as_rdm_paths_reads_only_r7s_lines():
+    out = rh_out('e/noworld/m') + 'e/noworld/m elsewhere\n'
+    got = se.rh_as_rdm_paths(out, 'e/noworld/m', 3)
+    assert got == rh_out('experiments/maps/b2maps_k3_online_robot3') + 'e/noworld/m elsewhere\n'
+    assert se.rh_as_rdm_paths(out, 'other', 3) == out
+
+
+def test_line_hunks_and_rh_mark_in_base():
+    b2 = 'a\nb\nc\nd\n'
+    hunks = se.line_hunks(b2, 'a\nB\nc\nd\ne\n')
+    assert [h['text'] for h in hunks] == [
+        "B2 line 2, run line 2, changed: 'b'",
+        "B2 none (after line 4), run line 5, only in this run: 'e'"]
+    assert se.line_hunks(b2, 'a\nd\n')[0]['text'] == "B2 lines 2-3, run none (after line 1), " \
+                                                     "only in B2: 'b'"
+    assert se.line_hunks(b2, b2) == []
+    base = se.line_hunks(b2, 'x\na\nB\nc\nd\n')          # B shifted by a line
+    marks = se.rh_mark_in_base(hunks, base)
+    assert [m['in_base_run'] for m in marks] == [True, False]
+    assert marks[0] == {'difference': "B2 line 2, run line 2, changed: 'b'",
+                        'in_base_run': True, 'b2_lines': ['b'], 'run_lines': ['B']}
+    assert [m['in_base_run'] for m in se.rh_mark_in_base(hunks, None)] == [None, None]
+
+
+def test_listed_names_the_tool():
+    assert se.listed(['x'], [], 's', 'RH') == '1 difference(s): x [RH commits since s: none]'
+
+
+def test_rh_record_names_its_scripts_inputs_and_ignored_lines(tmp_path):
+    def sha(rel):
+        return hashlib.sha256(Path(REPO_ROOT, rel).read_bytes()).hexdigest()
+    se.Check('rh', [0], [], {'k': [0]}, tmp_path, {})
+    rec = json.loads((tmp_path / 'verdict.json').read_text())
+    assert rec['scripts_sha256'] == {
+        'experiments/corpus/stage_equiv.py': sha('experiments/corpus/stage_equiv.py'),
+        'experiments/analysis/run_health.py': sha('experiments/analysis/run_health.py')}
+    assert list(rec['inputs_sha256']) == [
+        'experiments/analysis/bag_overlap.py', 'experiments/slam/check_run_bag.py',
+        'experiments/analysis/trinary_map.py', 'experiments/analysis/attribute_tf_drop.py',
+        'worlds/gen/room_knowledge.sdf', 'worlds/gen/room_knowledge.truth.json']
+    assert rec['spec'].startswith('docs/specs/SPEC_b3_step2.md v1.2')
+    ign = se.ignored_fields('rh')
+    assert ign['world vs no world'][:2] == [
+        "R4's anchor line, 'truth-file spawn' for 'spawn', the rest of the line equal",
+        "COVERAGE's boundary-walls line, the truth file for knowledge_world.sdf"]
+    assert len(ign['world vs no world']) == 6 and len(ign['base vs no world']) == 4
+    assert ign['no world, verdicts'] == []
+
+
+# A whole RH check over synthetic outputs: Check.run replaced by a writer of
+# what RH would print and save, and the base tree by FakeTree.
+
+RH_BASE = {'rev': 'HEAD', 'commit': 'e' * 40,
+           'script': 'experiments/analysis/run_health.py', 'script_sha256': 'b' * 64}
+RH_COMMITS = [{'commit': '8c002a4', 'date': '2026-09-28T13:29:42+03:00',
+               'subject': 'run_health: gate R4 on the analysis window', 'paths': ['rh']}]
+
+
+def rh_check(tmp_path, monkeypatch, ks, change=None, tree=FakeTree):
+    """`change(kind, k, text)` edits what one run prints, kind 'base',
+    'noworld' or 'world'; it may return (text, exit)."""
+    def fake_run(self, name, argv, log, cwd=None):
+        kind = 'base' if cwd is not None else (
+            'world' if '--world-path' in argv else 'noworld')
+        k = int(argv[argv.index('--robot') + 1])
+        stem = argv[argv.index('--save-map') + 1]
+        where = Path(cwd) if cwd is not None else se.REPO_ROOT
+        assert (where / stem).resolve().is_relative_to(tmp_path)   # never the repo
+        for ext in ('.pgm', '.png', '.yaml'):
+            f = where / f'{stem}{ext}'
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b'map')
+        text = rh_out(stem, room_sha=TRUTH_SHA if kind == 'world' else None,
+                      anchor=f'{k}: (+0.8600, +0.2800, +0.0000 deg)')
+        code = 0
+        if change:
+            got = change(kind, k, text)
+            text, code = got if isinstance(got, tuple) else (got, code)
+        Path(log).write_text(text)
+        entry = {'name': name, 'argv': argv, 'log': str(log), 'exit': code,
+                 'cwd': str(where)}
+        self.record['runs'].append(entry)
+        return entry
+
+    monkeypatch.setattr(se.Check, 'run', fake_run)
+    monkeypatch.setattr(se, 'BaseTree', tree)
+    monkeypatch.setattr(se, 'commits_since', lambda since, paths: RH_COMMITS)
+    stored = {'base': dict(RH_BASE), 'rdm_sha256': 'd' * 64,
+              'logs': {k: rh_out(se.rh_save_map(k), r4='  at the recording edge  32',
+                                 anchor=f'{k}: (+0.8600, +0.2800, +0.0000 deg)',
+                                 r10=False, code=None,
+                                 verdicts={g: v for g, v in ALL_PASS.items() if g != 'R10'})
+                       for k in ks},
+              'since': {k: '2026-09-22T23:17:28+00:00' for k in ks}}
+    folder = tmp_path / 'equiv'
+    folder.mkdir()
+    check = se.Check('rh', ks, [], {'k': ks}, folder, {})
+    check.rh(ks, stored)
+    return check, {c['name']: c for c in check.record['comparisons']}
+
+
+def test_the_rh_check_gates_its_runs_and_only_reports_b2(tmp_path, monkeypatch, capsys):
+    check, by = rh_check(tmp_path, monkeypatch, [0, 3])
+    for k in (0, 3):
+        w = by[f'rh k{k} world vs no world, lines']
+        assert (w['result'], w['gated']) == ('PASS', True)
+        assert [d['line'] for d in w['excused_lines']] == [4, 12, 13, 14, 15, 19]
+        b = by[f'rh k{k} base vs no world, lines']
+        assert (b['result'], b['gated']) == ('PASS', True)
+        assert [d['kind'] for d in b['excused_lines']] == [
+            "R7's wrote line (pgm)", "R7's wrote line (png)", "R7's wrote line (yaml)",
+            "R7's check-it line"]
+        for pair in ('world vs no world', 'base vs no world'):
+            assert by[f'rh k{k} {pair}, exit codes']['detail'] == '0 and 0'
+        v = by[f'rh k{k} no world, verdicts (S2 v1.2, ruling 2.2)']
+        assert (v['result'], v['verdicts'], v['printed_exit']) == ('PASS', ALL_PASS, 0)
+    # The base run: RDM's line itself, from the base tree; this tree's runs
+    # with --save-map under the check's folder, the world's with --world-path.
+    folder = tmp_path / 'equiv'
+    names = [r['name'] for r in check.record['runs']]
+    assert names == ['rh k0 at base eeeeeeeeeeee without --world-path',
+                     'rh k0 without --world-path', 'rh k0 with --world-path',
+                     'rh k3 at base eeeeeeeeeeee without --world-path',
+                     'rh k3 without --world-path', 'rh k3 with --world-path']
+    base0, no0, world0 = check.record['runs'][:3]
+    assert base0['argv'] == se.rh_argv(0) and base0['cwd'] == str(folder / 'base')
+    assert no0['argv'] == se.rh_argv(0, str(folder / 'noworld' / 'b2maps_k0_online_robot0'))
+    assert world0['argv'] == se.with_world_path(
+        se.rh_argv(0, str(folder / 'world' / 'b2maps_k0_online_robot0')))
+    assert len(base0['outputs_sha256']) == 3
+    assert list(base0['outputs_sha256'])[0].endswith(
+        'base/experiments/maps/b2maps_k0_online_robot0.pgm')
+    rec = check.record
+    assert (rec['base']['commit'], rec['base']['writes'], list(rec['base']['links'])) == (
+        'e' * 40, ['experiments/maps'], ['experiments/logs/b2maps'])
+    assert rec['expected_verdicts']['per_k'] == {'k0': se.RH_EXPECTED[0],
+                                                 'k3': se.RH_EXPECTED[3]}
+    assert rec['rdm'] == {'path': se.RDM, 'sha256': 'd' * 64, 'flags': 'RDM:486-491',
+                          'gate_table': 'RDM:507-515'}
+    # B2's stored log: R4's line changed and R10 added since (difflib takes
+    # them as one hunk), and the R10 and exit lines, all also in the base run,
+    # listed with RH's commits; R7's paths read as RDM:491's, so not listed.
+    d = by['rh k0 no world vs B2 b2maps_k0_health.log']
+    assert (d['result'], d['gated'], d['commits']) == ('DIFF', False, ['8c002a4'])
+    assert [m['difference'] for m in d['differences']] == [
+        "B2 line 5, run lines 5-8, changed: '  at the recording edge  32'",
+        "B2 none (after line 22), run line 26, only in this run: '  R10       PASS'",
+        "B2 none (after line 24), run line 29, only in this run: 'exit 0'"]
+    assert all(m['in_base_run'] for m in d['differences'])
+    assert d['detail'].endswith('[RH commits since 2026-09-22T23:17:28+00:00: 8c002a4]')
+    assert rec['b2_comparison']['per_k']['k0']['commits_since'] == RH_COMMITS
+
+    capsys.readouterr()
+    assert check.finish() == 0                     # a DIFF never fails the check
+    out = capsys.readouterr().out
+    assert 'PARTIAL PASS: 10 passed, 0 failed, 0 not available; not gated, against B2: ' \
+           '0 equal, 2 differ;' in out
+    assert sorted(p.name for p in folder.iterdir()) == [
+        'base', 'noworld', 'rh_k0_base.log', 'rh_k0_noworld.log', 'rh_k0_world.log',
+        'rh_k3_base.log', 'rh_k3_noworld.log', 'rh_k3_world.log', 'verdict.json', 'world']
+
+
+def test_the_rh_check_fails_on_any_other_line(tmp_path, monkeypatch, capsys):
+    def change(kind, k, text):
+        return text.replace('DiffDrive 50 Hz', 'DiffDrive 51 Hz') if kind == 'world' else text
+    check, by = rh_check(tmp_path, monkeypatch, [1], change)
+    w = by['rh k1 world vs no world, lines']
+    assert w['result'] == 'FAIL' and w['other_lines'][0]['line'] == 1
+    assert by['rh k1 base vs no world, lines']['result'] == 'PASS'
+    capsys.readouterr()
+    assert check.finish() == 1
+
+
+def test_the_rh_base_run_catches_a_change_that_moves_both_runs(tmp_path, monkeypatch,
+                                                                capsys):
+    """RH at the base commit printed R4 otherwise: the world pair agrees, the
+    base gate fails, and B2's difference there is not in the base run."""
+    def change(kind, k, text):
+        if kind == 'base':
+            return text.replace('  compared  10  transforms', '  at the recording edge  32'), 1
+        return text
+    check, by = rh_check(tmp_path, monkeypatch, [0], change)
+    assert by['rh k0 world vs no world, lines']['result'] == 'PASS'
+    b = by['rh k0 base vs no world, lines']
+    assert b['result'] == 'FAIL' and b['other_lines'][0]['line'] == 5
+    assert by['rh k0 base vs no world, exit codes'] == {
+        'name': 'rh k0 base vs no world, exit codes', 'result': 'FAIL',
+        'detail': '1 and 0', 'gated': True}
+    marks = by['rh k0 no world vs B2 b2maps_k0_health.log']['differences']
+    assert [m['in_base_run'] for m in marks] == [False, True, True]
+
+
+def test_rh_verdicts_that_differ_stop_the_check_for_chat(tmp_path, monkeypatch, capsys):
+    def change(kind, k, text):
+        if kind != 'world':
+            return text.replace('  R9        PASS', '  R9        FAIL').replace(
+                'exit 0', 'exit 1'), 1
+        return text.replace('  R9        PASS', '  R9        FAIL').replace(
+            'exit 0', 'exit 1'), 1
+    check, by = rh_check(tmp_path, monkeypatch, [2, 3, 4], change)
+    v = by['rh k2 no world, verdicts (S2 v1.2, ruling 2.2)']
+    assert v['result'] == 'FAIL'
+    assert v['detail'] == ('verdicts differ from RDM:507-515: stop for chat: R9 FAIL, not '
+                           'PASS; printed exit 1, not 0; exit code 1, not 0')
+    assert by['rh k2 world vs no world, lines']['result'] == 'PASS'
+    assert {r['name'].split()[1] for r in check.record['runs']} == {'k2'}
+    assert check.record['stopped_for_chat'] == {
+        'at': 'k2', 'why': 'verdicts differ from RDM:507-515: stop for chat',
+        'not_run': ['k3', 'k4']}
+    capsys.readouterr()
+    assert check.finish() == 1
+    out = capsys.readouterr().out
+    assert out.startswith('STOPPED at k2: verdicts differ from RDM:507-515: stop for chat; '
+                          'not run: k3, k4\nPARTIAL FAIL: ')
+
+
+def test_an_rh_base_tree_that_cannot_be_built_fails_its_gates(tmp_path, monkeypatch, capsys):
+    check, by = rh_check(tmp_path, monkeypatch, [0], tree=BrokenTree)
+    why = 'no base run: experiments/maps, an input, is not in /repo'
+    for what in ('lines', 'exit codes'):
+        assert by[f'rh k0 base vs no world, {what}'] == {
+            'name': f'rh k0 base vs no world, {what}', 'result': 'FAIL', 'detail': why,
+            'gated': True}
+    assert [r['name'] for r in check.record['runs']] == [
+        'rh k0 without --world-path', 'rh k0 with --world-path']
+    marks = by['rh k0 no world vs B2 b2maps_k0_health.log']['differences']
+    assert {m['in_base_run'] for m in marks} == {None}
+    assert by['rh k0 world vs no world, lines']['result'] == 'PASS'
+
+
+def test_rh_takes_k_and_base_rev_and_its_preflight_refuses_before_anything(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(se, 'OUT_ROOT', tmp_path)
+    seen = []
+    monkeypatch.setattr(se, 'preflight', lambda tool, ks, cuts, env, base_rev: (
+        seen.append((tool, ks, base_rev)) or (['x not found'], {})))
+    for argv in (['--tool', 'rh', '--k', '0'], ['--tool', 'rh', '--base-rev', '76d94b3']):
+        with pytest.raises(SystemExit) as exc:
+            se.main(argv, now=NOW)
+        assert exc.value.code == 2
+    assert seen == [('rh', [0], 'HEAD'), ('rh', [0, 1, 2, 3, 4], '76d94b3')]
+    assert 'REFUSED: nothing was run:\n  x not found' in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_preflight_rh_settles_rdm_and_b2s_logs(tmp_path, monkeypatch):
+    root = tmp_path / 'repo'
+    (root / se.RDM).parent.mkdir(parents=True)
+    shutil.copyfile(Path(REPO_ROOT, se.RDM), root / se.RDM)
+    logs = root / se.B2_LOGS
+    (logs / 'b2maps_k1').mkdir(parents=True)
+    (logs / 'b2maps_k1' / 'metadata.yaml').write_text('x')
+    for name in ('b2maps_k1_explore.log', 'b2maps_e0_explore.log'):
+        (logs / name).write_text('x')
+    stored_log = rh_out(se.rh_save_map(1), r10=False, code=None).replace('\n\nR4 ', (
+        '\n\nbaseline: experiments/logs/b2maps/b2maps_e0_explore.log (98.96 min)\n'
+        'R9 TF TIMING HEALTH\nR2 ONE OWNER PER FRAME PAIR\n\nR4 ')).replace(
+        '  -> PASS\n\n===', '  truth samples  9  from /model/robot_1/pose\n  -> PASS\n\n===')
+    (logs / 'b2maps_k1_health.log').write_text(stored_log)
+    stamp = 1790118000
+    os.utime(logs / 'b2maps_k1_health.log', (stamp, stamp))
+    monkeypatch.setattr(se, 'REPO_ROOT', root)
+    monkeypatch.setattr(se, 'resolve_base', lambda rev, script: (dict(RH_BASE, rev=rev), None))
+    problems, stored = se.preflight_rh([1], [], 'HEAD')
+    assert problems == []
+    assert stored['logs'] == {1: stored_log}
+    assert stored['since'] == {1: '2026-09-22T23:00:00+00:00'}
+    assert stored['rdm_sha256'] == hashlib.sha256((root / se.RDM).read_bytes()).hexdigest()
+    (logs / 'b2maps_k1_health.log').unlink()
+    (logs / 'b2maps_e0_explore.log').unlink()
+    (root / se.RDM).write_text('\n' + Path(REPO_ROOT, se.RDM).read_text())
+    problems, _stored = se.preflight_rh([1], [], 'HEAD')
+    assert problems[0].startswith(f"{se.RDM} does not settle RH's line or verdicts: "
+                                  'RDM:486-491 is not')
+    assert 'experiments/logs/b2maps/b2maps_e0_explore.log not found' in problems
+    assert problems[-1] == 'experiments/logs/b2maps/b2maps_k1_health.log not found'
