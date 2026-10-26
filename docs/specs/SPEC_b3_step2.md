@@ -1,6 +1,6 @@
-# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.2, registered 24 Oct 2026)
+# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.3, registered 24 Oct 2026)
 
-Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026). The rulings of
+Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026); v1.3 adds amendment 3 (item (b), 26 Oct 2026). The rulings of
 §1 and the tests of §3 are fixed from this commit. §4's items are open; item 3, SJ and EJ
 in a generated room, is closed by an amendment before step 3.
 
@@ -679,3 +679,16 @@ Source: chat rulings of 25-26 Oct 2026, made while building b2 and b3
     truth-file spawn, and COVERAGE's boundary-walls line, which names the
     truth file. In each comparison, R7's output-path lines may also differ,
     matched by patterns fixed in stage_equiv.py; nothing else may.
+
+## Amendment 3 (26 Oct 2026): item (b), b5
+
+Source: chat ruling of 26 Oct 2026 on b-build-5's stop report.
+
+3.1 X10's check covers where a tool reads from, not only its command line.
+    A knowledge-world tool that reads GW's default maps folder
+    (MAPS_DIR_DEFAULT, which NSK_TRINARY_MAPS_DIR sets), directly or by
+    setting RD's MAPS_DIR from it, passes that folder to
+    knowledge_world_only right after parsing, beside its command-line
+    inputs. Any other environment variable that sets an input path is
+    treated the same way. A tool whose inputs are all fixed paths needs no
+    check (ruling 1.9).
