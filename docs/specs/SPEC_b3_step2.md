@@ -1,6 +1,6 @@
-# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.1, registered 24 Oct 2026)
+# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.2, registered 24 Oct 2026)
 
-Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026). The rulings of
+Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026). The rulings of
 §1 and the tests of §3 are fixed from this commit. §4's items are open; item 3, SJ and EJ
 in a generated room, is closed by an amendment before step 3.
 
@@ -645,3 +645,37 @@ Source: experiments/logs/splice/step2_b_plan.md (219 lines, sha256
 
 Commit order for item (b): this amendment; b1 BO; b2 CRB, FWT, BOF (with BOF's
 preflight test, P§8); b3 GW; b4 RH; b5 X10.
+
+## Amendment 2 (26 Oct 2026): item (b), b2-b4
+
+Source: chat rulings of 25-26 Oct 2026, made while building b2 and b3
+(commits fcfce28, 1990162, 76d94b3) and on b-build-4's stop report.
+
+2.1 Erratum to 1.5. RH's verdicts sit in RDM's gate table, RDM:507-515, not
+    at RDM:497-505, which hold prose on --min-sim 1200 and the advisory
+    baseline log. P§6.1 carries the same slip.
+2.2 RH's expected verdicts. Without --world-path, on RDM:486-491's flags,
+    RH gives for each of k0-k4: R2, R4/R5, R7, R9, R10 and COVERAGE PASS,
+    and exit 0. Sources: RDM:509 (R9) and RDM:513 (R10); commits 8c002a4
+    (R4, all five bags; RH reports R4 and R5 as one verdict), c1f3830 (R9)
+    and d28a3df (R10); the stored health logs of 23-26 Sep (R2, R7,
+    COVERAGE). stage_equiv.py holds this table with its sources; any
+    difference fails RH's check and stops it for chat.
+2.3 Spawn labels. In a room, no line that BO, CRB, FWT, GW or RH prints
+    names DOT_POSES or a git revision as the spawn source, on the passing
+    path or the failing one; such lines name the truth-file spawn. Without
+    a room, every line is as before.
+2.4 Base run. Where a tool's stored B2 outputs predate later commits to it
+    (GW, RH), its check also runs the tool as a base commit had it
+    (--base-rev, default HEAD, extracted with git archive into the check's
+    folder), without --world-path. Its outputs must equal the working
+    tree's run without --world-path, apart from what the check names (GW:
+    generated_utc; RH: R7's output-path lines). A base whose tool is
+    byte-identical to the working tree's is refused.
+2.5 Writes. Every check fails if any file under experiments/ outside its
+    own folder is newer than the check's start.
+2.6 RH's comparisons. With room_knowledge's pair, RH differs from RH
+    without a world in exactly two lines: R4's anchor line, which names the
+    truth-file spawn, and COVERAGE's boundary-walls line, which names the
+    truth file. In each comparison, R7's output-path lines may also differ,
+    matched by patterns fixed in stage_equiv.py; nothing else may.
