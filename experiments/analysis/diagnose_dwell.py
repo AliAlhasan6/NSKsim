@@ -300,6 +300,12 @@ def main() -> int:
         epilog='No options. Reads the 20 stripped bags and the 5 raw run bags, '
                f'writes {OUT_PATH.relative_to(REPO_ROOT)}, and nothing else.',
         formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    # A knowledge-world tool with no path on its command line, but its maps
+    # come from GW's default folder, which NSK_TRINARY_MAPS_DIR sets: a corpus
+    # one is refused at exit 2, before anything is opened (S2 X10; amendment
+    # 3, ruling 3.1).
+    from bag_overlap import knowledge_world_only             # noqa: PLC0415
+    knowledge_world_only('diagnose_dwell.py', gw.MAPS_DIR_DEFAULT)
 
     print('why B1 fails on four of the twenty b2maps grids -- a diagnosis')
     print('  HYPOTHESIS: the replay is deterministic and integrates every scan, '

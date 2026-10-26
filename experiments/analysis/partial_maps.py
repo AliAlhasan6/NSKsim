@@ -83,7 +83,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "experiments" / "slam"))
 sys.path.insert(0, str(REPO_ROOT / "experiments" / "analysis"))
 
-from bag_overlap import SPAWN_TOL_M, resolve_spawn_poses          # noqa: E402
+from bag_overlap import (SPAWN_TOL_M, knowledge_world_only,      # noqa: E402
+                         resolve_spawn_poses)
 # /map comes from slam_toolbox, so its origin is a Karto grid offset and a cell's
 # centre is origin + i*res. One definition, in trinary_map.
 from trinary_map import cell_centre, cell_index, cell_low_edge     # noqa: E402
@@ -446,6 +447,9 @@ def main():
     ap.add_argument("--out-dir",
                     default=os.path.join("experiments", "logs", "b2maps", "analysis"))
     args = ap.parse_args()
+    # A knowledge-world tool: a corpus bag or out folder is refused at exit 2,
+    # before anything is opened (S2 X10; amendment 1, rulings 1.9 and 1.11).
+    knowledge_world_only("partial_maps.py", args.bag, args.out_dir)
 
     bag = Path(args.bag)
     if not bag.is_dir():

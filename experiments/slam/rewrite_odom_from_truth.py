@@ -64,6 +64,7 @@ from bag_overlap import (  # noqa: E402
     BAG_ERA_REV,
     NUM_ROBOTS,
     check_spawn_against_truth,
+    knowledge_world_only,
     resolve_spawn_poses,
 )
 
@@ -469,6 +470,9 @@ def main() -> int:
     ap.add_argument('--progress', type=int, default=250_000,
                     help='print progress every N messages read')
     args = ap.parse_args()
+    # A knowledge-world tool: a corpus bag in or out is refused at exit 2,
+    # before anything is opened (S2 X10; amendment 1, rulings 1.9 and 1.11).
+    knowledge_world_only('rewrite_odom_from_truth.py', args.src, args.dst)
 
     # Redirected, stdout block-buffers while stderr does not, which lands every
     # failure line above the output that explains it. Line buffering keeps a

@@ -485,6 +485,13 @@ def main() -> int:
                          'mean the check is not reading the width. Writes '
                          'nothing, exits 2')
     args = ap.parse_args()
+    # A knowledge-world tool: corpus map stems, a corpus --out, or GW's default
+    # maps folder, where its maps are read from, set to a corpus one
+    # (NSK_TRINARY_MAPS_DIR), are refused at exit 2, before anything is opened
+    # (S2 X10; amendment 1, rulings 1.9 and 1.11; amendment 3).
+    from bag_overlap import knowledge_world_only             # noqa: PLC0415
+    knowledge_world_only('diagnose_extent.py', *(args.maps or ()), args.out,
+                         gw.MAPS_DIR_DEFAULT)
     t0 = time.monotonic()
 
     print('=' * 100)

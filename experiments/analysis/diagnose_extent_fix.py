@@ -146,6 +146,12 @@ def main() -> int:
     ap.add_argument('--no-json', action='store_true',
                     help='print everything and write nothing')
     args = ap.parse_args()
+    # A knowledge-world tool with no path on its command line, but it points
+    # RD's MAPS_DIR at GW's default maps folder, which NSK_TRINARY_MAPS_DIR
+    # sets: a corpus one is refused at exit 2, before anything is opened (S2
+    # X10; amendment 3, ruling 3.1).
+    from bag_overlap import knowledge_world_only             # noqa: PLC0415
+    knowledge_world_only('diagnose_extent_fix.py', gw.MAPS_DIR_DEFAULT)
     t0 = time.monotonic()
 
     print('=' * 100)

@@ -7101,6 +7101,13 @@ def main() -> int:
                          'fallback, after C0 failed')
     ap.add_argument('--out-dir', type=Path, default=OUT_DIR_DEFAULT)
     args = ap.parse_args()
+    # A knowledge-world tool: corpus map stems, a corpus out folder, or GW's
+    # default maps folder, where every map here is read from, set to a corpus
+    # one (NSK_TRINARY_MAPS_DIR) are refused at exit 2, before anything is
+    # opened (S2 X10; amendment 1, rulings 1.9 and 1.11; amendment 3).
+    from bag_overlap import knowledge_world_only             # noqa: PLC0415
+    knowledge_world_only('divergence_walls.py', args.a, args.b, args.out_dir,
+                         gw.MAPS_DIR_DEFAULT)
 
     if args.stage == 'g2':
         run_g2(args.out_dir)

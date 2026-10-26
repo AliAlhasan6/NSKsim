@@ -320,6 +320,13 @@ def main() -> int:
     ap.add_argument('--map', action='append', dest='maps',
                     help='one map stem; repeatable. Default: all 20 b2maps cuts')
     args = ap.parse_args()
+    # A knowledge-world tool: corpus map stems, or GW's default maps
+    # folder, where its maps are read from, set to a corpus one
+    # (NSK_TRINARY_MAPS_DIR), are refused at exit 2, before anything is opened
+    # (S2 X10; amendment 1, rulings 1.9 and 1.11; amendment 3).
+    from bag_overlap import knowledge_world_only             # noqa: PLC0415
+    knowledge_world_only('diagnose_phase.py', *(args.maps or ()),
+                         gw.MAPS_DIR_DEFAULT)
     stems = args.maps or gw.corpus_stems()
 
     print('does a wall get cleared because of where Karto\'s cell edges fall?')
