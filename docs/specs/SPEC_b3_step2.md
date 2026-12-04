@@ -1,8 +1,8 @@
-# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.3, registered 24 Oct 2026)
+# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.4, registered 24 Oct 2026)
 
-Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026); v1.3 adds amendment 3 (item (b), 26 Oct 2026). The rulings of
-§1 and the tests of §3 are fixed from this commit. §4's items are open; item 3, SJ and EJ
-in a generated room, is closed by an amendment before step 3.
+Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026); v1.3 adds amendment 3 (item (b), 26 Oct 2026). v1.4 adds amendment 4 (item (c), 4 Dec 2026). The rulings of
+§1 and the tests of §3 are fixed from the v1 commit, as amended below. Amendment 4 closes
+§4 item 1. Items 2 and 3 remain open. Item 3 requires an amendment before step 3.
 
 This spec, v1, registered 24 Oct 2026, records the step 2 rulings made in chat that day
 and decides nothing new. Claude Code wrote draft 0 at HEAD `23f8042` and revised it five
@@ -254,9 +254,9 @@ Then the runner and the batch driver. Simulation comes last (§1.5).
   reserved unknown byte 205 then OVERRIDES them" (TM:6–7; `classify`, TM:267–289).
   RDM:646–650 sends every reader through TM, and GW reads through `classify` (GW:448).
 - **Off the map.** A point outside the map counts as uncovered.
-- **Calibration** on the five maps of IN2 §4.3 (IN2:324–343), with TRK as their truth,
-  before any generated-room run. The threshold is then ruled in chat and registered as an
-  amendment before the trial.
+- **Calibration and threshold.** The five B2 maps of IN2 §4.3 (IN2:324–343), with TRK as
+  their truth, gave the calibration for the 99% threshold. For the per-robot cut1200
+  decision and the five measurements, see [amendment 4](#amendment-4-4-dec-2026-item-c-stage-13-coverage-threshold).
 - **Not used:** the outer-boundary criterion (RDM:147, RDM:728–730), which no script
   implements (IN2:299–301). RH's COVERAGE runs inside RH (§1.6, X8); it is a weak bound
   (RDM:38–44), not this check.
@@ -557,8 +557,8 @@ equal, and each hashed input is itself compared by content.
 
 ## 4. Open (not ruled)
 
-1. **Coverage threshold.** Ruled in chat after the calibration, and registered as an
-   amendment before the trial (§1.4).
+1. **Coverage threshold (closed 4 Dec 2026).** Amendment 4 registers the 99% threshold
+   for each robot’s cut1200 map (§1.4).
 2. **For step 3.** **INFERRED:** §1.3's stop assumes a target RTF of 1.0, and the speed
    test runs at 1.5 and 2.0 (B3:208). How the runner sets `real_time_factor` (B3:70–71)
    through a hashed copy (S1:251–252) is not ruled here.
@@ -692,3 +692,30 @@ Source: chat ruling of 26 Oct 2026 on b-build-5's stop report.
     inputs. Any other environment variable that sets an input path is
     treated the same way. A tool whose inputs are all fixed paths needs no
     check (ruling 1.9).
+
+## Amendment 4 (4 Dec 2026): item (c), stage 13 coverage threshold
+
+Source: Ali’s approval on 4 Dec 2026 following the five-map calibration (§1.4).
+
+4.1 The runner shall judge stage 13 separately for each robot on its cut1200 gated extfix
+map. For a valid measurement with `reachable > 0`, the map passes exactly when
+`100 * free >= 99 * reachable`. The runner shall use integer counts for this comparison.
+A missing or invalid measurement, including one with zero reachable points, cannot pass.
+Retain the measured fraction `coverage = free / reachable` and the counts `reachable`,
+`free`, `occupied`, `unknown`, and `off_map`. The four outcome counts must sum to `reachable`.
+
+4.2 S1 §4 item 1(a) proposed rounding the lowest of the five B2 cut1200 scores down to a
+whole percent (S1:357–360). The stage 13 measurement implementation is recorded in commit
+`3125f09`. The saved measurements for the five IN2 §4.3 maps are `k0.json` through
+`k4.json` in `experiments/logs/b3test/stage13_calibration_dg_g1kr9/`.
+
+| Robot | Reachable | Free | Occupied | Unknown | Off-map | Coverage (%) |
+|---|---:|---:|---:|---:|---:|---:|
+| k0 | 151268 | 151232 | 36 | 0 | 0 | 99.97620118 |
+| k1 | 151268 | 151240 | 28 | 0 | 0 | 99.98148981 |
+| k2 | 151268 | 151236 | 32 | 0 | 0 | 99.97884549 |
+| k3 | 151268 | 151240 | 28 | 0 | 0 | 99.98148981 |
+| k4 | 151268 | 151232 | 36 | 0 | 0 | 99.97620118 |
+
+k0 and k4 shared the minimum, `151232/151268` (99.97620118%). Rounding that minimum
+down to a whole percent gave the approved 99% threshold.
