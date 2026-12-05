@@ -3,8 +3,8 @@
 swarm_sim.launch.py — NSK Swarm Robotics 2D Simulation launch file.
 
 Launches:
-  1. Gazebo Harmonic with knowledge_world.sdf, then spawns 5 TurtleBot3
-     burger models (topics rewritten into /robot_N namespaces, after 2 s)
+  1. Gazebo Harmonic with the selected SDF (default knowledge_world.sdf),
+     then 5 TurtleBot3 burgers in /robot_N namespaces after 2 s
   2. NSK engine lifecycle node, auto-driven configure → activate
      (services /nsk/compress, /nsk/merge, /nsk/similarity_query once active)
   3. ros_gz_bridge: per-robot cmd_vel + odom + scan, plus the shared
@@ -344,7 +344,6 @@ class LazyRobotAsset(Substitution):
 
 def generate_launch_description():
     pkg_share = get_package_share_directory('nsk_swarm')
-    world_file  = os.path.join(pkg_share, 'worlds', 'knowledge_world.sdf')
     rviz_config = os.path.join(pkg_share, 'rviz',   'nsk_convergence.rviz')
     params_file = os.path.join(pkg_share, 'config', 'nsk_swarm_params.yaml')
 
@@ -567,6 +566,7 @@ def generate_launch_description():
     # Building the list here keeps that path byte-identical to the pre-headless
     # one, so 'headless defaults off and reproduces exactly' stays true.
     def _gz_sim_actions(context):
+        world_file = LaunchConfiguration('world_path').perform(context)
         if LaunchConfiguration('headless').perform(context).lower() in ('true', '1'):
             return [ExecuteProcess(cmd=['gz', 'sim', '-s', '-r', world_file],
                                    output='screen')]
@@ -694,6 +694,15 @@ def generate_launch_description():
         ),
 
         # ── 1. Gazebo Harmonic ───────────────────────────────────────────────
+        DeclareLaunchArgument(
+            'world_path',
+            default_value=os.path.join(pkg_share, 'worlds', 'knowledge_world.sdf'),
+            description='Path to the world SDF loaded by gz sim.',
+        ),
+        DeclareLaunchArgument(
+            'world_name', default_value='knowledge_world',
+            description='Gazebo world name targeted by the robot spawn actions.',
+        ),
         OpaqueFunction(function=_gz_sim_actions),
 
         # ── 1b. Spawn TurtleBot3 burgers at the recorded dot x/y, yaw 0 ─────
@@ -707,7 +716,7 @@ def generate_launch_description():
                     executable='create',
                     name=f'spawn_robot_{n}',
                     arguments=[
-                        '-world', 'knowledge_world',
+                        '-world', LaunchConfiguration('world_name'),
                         '-file', LazyRobotAsset(make_namespaced_burger_sdf, n,
                                                 'truth_odom_robots'),
                         '-name', f'robot_{n}',

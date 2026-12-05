@@ -21,17 +21,19 @@ IfCondition is still reported. So "present in the tree" means "declared", not
 
 import importlib.util
 import os
+from pathlib import Path
 import shutil
 import tempfile
 
 import pytest
 import yaml
 
-from ament_index_python.packages import PackageNotFoundError
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchContext, LaunchDescription
-from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction,
+from launch.actions import (DeclareLaunchArgument, EmitEvent, ExecuteProcess, GroupAction,
                             IncludeLaunchDescription, OpaqueFunction,
                             RegisterEventHandler, TimerAction)
+from launch.substitutions import TextSubstitution
 from launch.utilities import perform_substitutions
 from launch_ros.actions import LifecycleNode, Node, PushROSNamespace, SetRemap
 
@@ -115,7 +117,7 @@ def build(filename):
                     f'and workspace environments to run this test')
 
 
-def resolved(launch_description, **arguments):
+def resolved(launch_description, *, context=None, **arguments):
     """Return `launch_description` with its OpaqueFunctions expanded.
 
     An OpaqueFunction is a black box until a LaunchContext performs it, so a
@@ -128,7 +130,8 @@ def resolved(launch_description, **arguments):
     `arguments` are the `name:=value` overrides, as the strings launch would
     hand over (rviz='true', not rviz=True).
     """
-    context = LaunchContext()
+    if context is None:
+        context = LaunchContext()
     context.launch_configurations.update(arguments)
     for entity in launch_description.entities:
         if isinstance(entity, DeclareLaunchArgument):
@@ -368,6 +371,47 @@ def test_explore_stages_nothing_on_a_timer():
 
 
 # ── swarm_sim.launch.py ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(('generated', 'headless', 'name_override'), [
+    (False, False, None),  # no launch arguments
+    (False, True, None),
+    (True, False, 'room_knowledge'),
+    (True, True, 'room_knowledge'),
+    (True, True, 'independent_name'),  # the runner owns SDF name validation
+])
+def test_swarm_sim_world_reaches_gazebo_and_all_five_spawns(
+        generated, headless, name_override):
+    ld = build('swarm_sim.launch.py')
+    overrides = {'headless': 'true'} if headless else {}
+    if generated:
+        sdf = Path(__file__).resolve().parents[4] / 'worlds/gen/room_knowledge.sdf'
+        overrides.update(world_path=str(sdf), world_name=name_override)
+    else:
+        sdf = Path(get_package_share_directory('nsk_swarm')) / 'worlds/knowledge_world.sdf'
+    assert sdf.is_file()
+
+    context = LaunchContext()
+    expanded = resolved(ld, context=context, **overrides)
+    gazebo = [e for e in expanded.entities if isinstance(e, ExecuteProcess)
+              and not isinstance(e, Node) and perform_substitutions(context, e.cmd[0]) == 'gz']
+    assert len(gazebo) == 1
+    expected_cmd = ['gz', 'sim', *(['-s'] if headless else []), '-r', str(sdf)]
+    assert [perform_substitutions(context, arg) for arg in gazebo[0].cmd] == expected_cmd
+
+    def option(node, flag):
+        # Resolve the selected command argument without performing the unrelated
+        # lazy burger SDF substitution or executing a process.
+        values = [value for key, value in zip(node.cmd, node.cmd[1:])
+                  if len(key) == 1 and isinstance(key[0], TextSubstitution)
+                  and key[0].text == flag]
+        assert len(values) == 1
+        return perform_substitutions(context, values[0])
+
+    spawns = [node for node in _walk(expanded) if isinstance(node, Node)
+              and node.node_package == 'ros_gz_sim' and node.node_executable == 'create']
+    targets = [(option(node, '-name'), option(node, '-world')) for node in spawns]
+    assert targets == [(f'robot_{k}', name_override or 'knowledge_world') for k in range(5)]
+
 
 def test_swarm_sim_launches_one_robot_node_per_robot():
     ld = build('swarm_sim.launch.py')
