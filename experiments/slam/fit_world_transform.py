@@ -371,6 +371,13 @@ def load_map_to_odom(n: int) -> tuple[tuple[float, float, float], Path]:
             die(f'map->odom log not found: {path} (nor legacy {legacy})')
         else:
             die(f'map->odom log not found: {path}')
+    return read_map_to_odom(path)
+
+
+def read_map_to_odom(path: Path) -> tuple[tuple[float, float, float], Path]:
+    """Parse the capture at this exact path, without consulting the fitter's RUN."""
+    if not path.is_file():
+        die(f'map->odom log not found: {path}')
     text = path.read_text()
 
     trans = re.findall(r'Translation: \[\s*(-?[\d.]+),\s*(-?[\d.]+),', text)

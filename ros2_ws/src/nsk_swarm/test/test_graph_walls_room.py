@@ -157,7 +157,7 @@ class Stubs:
             self.spawn_tables.append(list(spawn_table))
             return real_validate(graph, ew, spawn_table, *a, **kw)
 
-        def register_map(k, cut, spawn_xy, variant=''):
+        def register_map(k, cut, spawn_xy, variant='', **paths):
             self.registered.append((k, cut, tuple(spawn_xy), variant))
             return {'yaml_origin': list(ORIGIN)}
 

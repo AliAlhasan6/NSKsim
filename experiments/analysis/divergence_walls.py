@@ -892,14 +892,14 @@ def rays_in_frame(rays: dict, spawn_b, spawn_a, flip: bool = False) -> dict:
             'free_len': rays['free_len']}
 
 
-def corpus_stems(variant: str = CORPUS_VARIANT) -> list[str]:
+def corpus_stems(variant: str = CORPUS_VARIANT, *, prefix: str = gw.RUN_PREFIX) -> list[str]:
     """The 20 map stems S3 and S4 run on, built the variant-aware way.
 
     graph_walls.corpus_stems() gives the PLAIN corpus; this is the gated,
     extent-fixed one, and the variant token is a parameter rather than baked in
     so a different build can be surveyed without editing the caller.
     """
-    return [f'{gw.RUN_PREFIX}_k{k}_cut{c}{variant}_robot{k}'
+    return [f'{prefix}_k{k}_cut{c}{variant}_robot{k}'
             for k in range(5) for c in CUTS]
 
 
@@ -938,7 +938,8 @@ def segment_guard(saved_segments, recomputed_segments,
     return out
 
 
-def load_side(stem: str, *, strict: bool = True) -> dict:
+def load_side(stem: str, *, strict: bool = True, graph_dir: Path | None = None,
+              maps_dir: Path = gw.MAPS_DIR_DEFAULT) -> dict:
     """One robot's map, elements and faces, with §3's two conditions enforced.
 
     Elements are RECOMPUTED, never read: the JSON stores segments only. `g` comes
@@ -946,7 +947,8 @@ def load_side(stem: str, *, strict: bool = True) -> dict:
     map's sha256 must equal the JSON's map_sha256 or this stops -- both of which
     are what make the recomputed face set the one the JSON reports.
     """
-    out_json = gw.OUT_DIR_DEFAULT / f'{stem}.json'
+    graph_dir = gw.OUT_DIR_DEFAULT if graph_dir is None else graph_dir
+    out_json = graph_dir / f'{stem}.json'
     if not out_json.is_file():
         die(f'{stem}: no graph JSON at {out_json}; graph_walls writes it')
     saved = json.loads(out_json.read_text())
@@ -954,7 +956,7 @@ def load_side(stem: str, *, strict: bool = True) -> dict:
     g = saved['thresholds']['g']['value']
     params = gw.Params(g=g)
     graph, el, seg_of, grid = gw.graph_and_elements(
-        stem, params=params, g_source=f'{out_json.name} thresholds.g')
+        stem, maps_dir, params=params, g_source=f'{out_json.name} thresholds.g')
     if graph['map_sha256'] != saved['map_sha256']:
         die(f'{stem}: map sha256 {graph["map_sha256"][:12]} is not the JSON\'s '
             f'{saved["map_sha256"][:12]}; the JSON describes another map')

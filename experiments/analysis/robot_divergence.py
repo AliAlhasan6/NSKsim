@@ -131,11 +131,7 @@ from trinary_map import (  # noqa: E402,F401
     shade,
 )
 
-# load_map_to_odom is the tf2_echo parser, including its refusal when a log's
-# repeated blocks disagree (the transform was still moving when captured). It
-# reads the module global RUN, so register_map rebinds fwt.RUN before each call:
-# that is the imported API's only entry point, and it beats re-parsing tf2_echo
-# output here. utc_stamp and rel are the fitter's output conventions.
+# The fitter checks all sampled map transforms in the named replay capture.
 import fit_world_transform as fwt  # noqa: E402
 from fit_world_transform import rel, utc_stamp  # noqa: E402
 
@@ -243,12 +239,19 @@ def die(msg: str) -> None:
 # builds the name it always built, and passed explicitly by the one caller that
 # reads a variant corpus. It goes before _robot{k}, which is where the stem
 # grammar puts it: b2maps_k{K}_cut{C}[_gated][_ovl|_extfix]_robot{K}.
-def map_name(k: int, cut: int, variant: str = '') -> str:
-    return f'{RUN_PREFIX}_k{k}_cut{cut}{variant}_robot{k}'
+def map_name(k: int, cut: int, variant: str = '', *, prefix: str = RUN_PREFIX) -> str:
+    return f'{run_name(k, cut, variant, prefix=prefix)}_robot{k}'
 
 
-def run_name(k: int, cut: int, variant: str = '') -> str:
-    return f'{RUN_PREFIX}_k{k}_cut{cut}{variant}'
+def run_name(k: int, cut: int, variant: str = '', *, prefix: str = RUN_PREFIX) -> str:
+    return f'{prefix}_k{k}_cut{cut}{variant}'
+
+
+def replay_transform(k: int, cut: int, variant: str, prefix: str,
+                     logs_dir: Path | None) -> tuple[tuple[float, float, float], Path]:
+    run = run_name(k, cut, variant, prefix=prefix)
+    logs_dir = fwt.LOGS_DIR if logs_dir is None else logs_dir
+    return fwt.read_map_to_odom(logs_dir / f'map_to_odom_{run}_robot_{k}.txt')
 
 
 def check_map_to_odom(mto: tuple[float, float, float], where: str,
@@ -271,7 +274,8 @@ def check_map_to_odom(mto: tuple[float, float, float], where: str,
 
 
 def register_map(k: int, cut: int, spawn_xy: tuple[float, float],
-                 variant: str = '') -> dict:
+                 variant: str = '', *, prefix: str = RUN_PREFIX,
+                 maps_dir: Path | None = None, logs_dir: Path | None = None) -> dict:
     """One map, loaded, classified, and carried into the world frame.
 
     The registered origin is the whole of the registration: with map_T_odom
@@ -281,9 +285,10 @@ def register_map(k: int, cut: int, spawn_xy: tuple[float, float],
     `variant` names the RUN, so the map, the map->odom log and the stem reported
     all come from one run. Empty by default, which is the plain corpus.
     """
-    stem = map_name(k, cut, variant)
-    pgm = MAPS_DIR / f'{stem}.pgm'
-    meta_path = MAPS_DIR / f'{stem}.yaml'
+    stem = map_name(k, cut, variant, prefix=prefix)
+    maps_dir = MAPS_DIR if maps_dir is None else maps_dir
+    pgm = maps_dir / f'{stem}.pgm'
+    meta_path = maps_dir / f'{stem}.yaml'
     for p in (pgm, meta_path):
         if not p.is_file():
             die(f'map input not found: {p}')
@@ -296,8 +301,7 @@ def register_map(k: int, cut: int, spawn_xy: tuple[float, float],
     thresholds = check_thresholds(negate, occupied_thresh, free_thresh,
                                   m['other'], meta_path.name)
 
-    fwt.RUN = run_name(k, cut, variant)   # the imported parser reads this global
-    mto, mto_path = fwt.load_map_to_odom(k)
+    mto, mto_path = replay_transform(k, cut, variant, prefix, logs_dir)
     check_map_to_odom(mto, stem)
 
     ox, oy = m['origin'][:2]

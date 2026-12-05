@@ -1556,7 +1556,8 @@ def summary_line(graph: dict) -> str:
 # corroboration by a count of observers who share a frame, an odometry model and
 # a rangefinder model.
 
-def read_replay_r_max(k: int, cut: int, run_variant: str = '') -> tuple[float, str]:
+def read_replay_r_max(k: int, cut: int, run_variant: str = '', *,
+                      prefix: str = RUN_PREFIX, logs_dir: Path | None = None) -> tuple[float, str]:
     """`max_laser_range` from the cut's own replay config, with its line.
 
     Read, not assumed. This is the number the replay gave Karto, so it is the
@@ -1567,7 +1568,8 @@ def read_replay_r_max(k: int, cut: int, run_variant: str = '') -> tuple[float, s
     a _gated_extfix map reads the config its own replay rendered. Empty by
     default, which is the plain corpus.
     """
-    path = (LOGS_DIR / f'offline_mapping_{RUN_PREFIX}_k{k}_cut{cut}{run_variant}'
+    logs_dir = LOGS_DIR if logs_dir is None else logs_dir
+    path = (logs_dir / f'offline_mapping_{prefix}_k{k}_cut{cut}{run_variant}'
             f'_robot_{k}.yaml')
     if not path.is_file():
         die(f'replay config not found, so r_max cannot be read: {path}')
@@ -1580,7 +1582,8 @@ def read_replay_r_max(k: int, cut: int, run_variant: str = '') -> tuple[float, s
 
 
 def read_relayed_scan_count(k: int, cut: int,
-                            run_variant: str = '') -> tuple[int, str]:
+                            run_variant: str = '', *, prefix: str = RUN_PREFIX,
+                            logs_dir: Path | None = None) -> tuple[int | None, str]:
     """B3's reference: how many scans the replay actually delivered to SLAM.
 
     From free_space_relay's own summary line. The relay is what stood between
@@ -1591,7 +1594,8 @@ def read_relayed_scan_count(k: int, cut: int,
     Read with errors='replace': these logs carry raw terminal bytes, which is
     the same reason the explore logs need `grep -a`.
     """
-    path = (LOGS_DIR / f'offline_slam_{RUN_PREFIX}_k{k}_cut{cut}{run_variant}'
+    logs_dir = LOGS_DIR if logs_dir is None else logs_dir
+    path = (logs_dir / f'offline_slam_{prefix}_k{k}_cut{cut}{run_variant}'
             f'_robot_{k}.log')
     if not path.is_file():
         die(f'offline slam log not found, so B3 has no reference: {path}')
@@ -1995,7 +1999,8 @@ def off_wall_sample(returns: dict, hit: np.ndarray, inside: np.ndarray,
 
 def obs_for_map(graph: dict, stem: str, k: int, cut: int, grid: np.ndarray,
                 params: Params, bags_dir: Path = BAGS_DIR,
-                break_name: str | None = None) -> dict:
+                break_name: str | None = None, *, prefix: str = RUN_PREFIX,
+                logs_dir: Path | None = None) -> dict:
     """Part B for one map: fill every segment's `obs`, and B1-B3.
 
     B1-B3 are truth-free -- a map's own occupied cells, its own segments, and
@@ -2013,12 +2018,12 @@ def obs_for_map(graph: dict, stem: str, k: int, cut: int, grid: np.ndarray,
     # overlay build replays the recording of the run it is named after. This is
     # run_variant_of against bag_variant_of, and getting the bag wrong would
     # reach for a recording nobody ever made.
-    rv, bv = run_variant_of(stem), bag_variant_of(stem)
+    rv, bv = run_variant_of(stem, prefix), bag_variant_of(stem, prefix)
     rho = graph['resolution']
     eps = params.eps(rho)
-    r_max, r_max_src = read_replay_r_max(k, cut, rv)
-    relayed, relayed_src = read_relayed_scan_count(k, cut, rv)
-    bag = bags_dir / f'{RUN_PREFIX}_k{k}_cut{cut}{bv}_slamin'
+    r_max, r_max_src = read_replay_r_max(k, cut, rv, prefix=prefix, logs_dir=logs_dir)
+    relayed, relayed_src = read_relayed_scan_count(k, cut, rv, prefix=prefix, logs_dir=logs_dir)
+    bag = bags_dir / f'{prefix}_k{k}_cut{cut}{bv}_slamin'
     data = read_bag(bag, k)
 
     geom = data['geom']
@@ -2032,8 +2037,7 @@ def obs_for_map(graph: dict, stem: str, k: int, cut: int, grid: np.ndarray,
 
     import robot_divergence as rd                    # noqa: PLC0415
     import fit_world_transform as fwt                # noqa: PLC0415
-    fwt.RUN = f'{RUN_PREFIX}_k{k}_cut{cut}{rv}'
-    mto, mto_path = fwt.load_map_to_odom(k)
+    mto, mto_path = rd.replay_transform(k, cut, rv, prefix, logs_dir)
     rd.check_map_to_odom(mto, stem)                  # identity, or it dies
 
     poses = interpolate_poses(data['tf'], data['stamps'])
@@ -2079,7 +2083,7 @@ def obs_for_map(graph: dict, stem: str, k: int, cut: int, grid: np.ndarray,
                     else bool(abs(n_scans_read - relayed) <= B3_SCAN_TOL),
     })
     graph['observations'] = {
-        'bag': str(bag.relative_to(REPO_ROOT)),
+        'bag': fwt.rel(bag),
         'scan_topic': f'/robot_{k}/scan',
         'scan_topic_note': 'the RAW scan. The replay fed Karto the relay\'s '
                            'scan_free, which is not in the bag; the relay '
@@ -2097,7 +2101,7 @@ def obs_for_map(graph: dict, stem: str, k: int, cut: int, grid: np.ndarray,
         'base_T_scan': {'x': base_scan[0], 'y': base_scan[1],
                         'yaw': base_scan[2], 'hops': hops},
         'map_T_odom': {'x': mto[0], 'y': mto[1], 'yaw': mto[2],
-                       'source': str(Path(mto_path).relative_to(REPO_ROOT)),
+                       'source': fwt.rel(mto_path),
                        'checked': 'identity within '
                                   f'{rd.MTO_IDENTITY_TOL}'},
         'n_scans_read': n_scans_read,
@@ -2467,8 +2471,8 @@ def elements_in_world(el: dict, seg_of: np.ndarray,
 
 # ──────────────────────────────── main ───────────────────────────────────────
 
-def corpus_stems() -> list[str]:
-    return [f'{RUN_PREFIX}_k{k}_cut{c}_robot{k}'
+def corpus_stems(prefix: str = RUN_PREFIX) -> list[str]:
+    return [f'{prefix}_k{k}_cut{c}_robot{k}'
             for k in range(NUM_ROBOTS) for c in CUTS]
 
 
@@ -2488,33 +2492,33 @@ def corpus_stems() -> list[str]:
 # Mutually exclusive by construction below: a build is patched or it is not.
 GATE_VARIANT = 'gated'
 BINARY_VARIANTS = ('ovl', 'extfix')
-_STEM_RE = (rf'{RUN_PREFIX}_k(\d+)_cut(\d+)'
-            rf'(?:_{GATE_VARIANT})?(?:_(?:{"|".join(BINARY_VARIANTS)}))?'
-            rf'_robot(\d+)$')
+_STEM_SUFFIX = (r'_k(\d+)_cut(\d+)'
+                rf'(?:_{GATE_VARIANT})?(?:_(?:{"|".join(BINARY_VARIANTS)}))?'
+                r'_robot(\d+)')
 
 
-def stem_variants(stem: str) -> tuple[str, ...]:
+def stem_variants(stem: str, prefix: str = RUN_PREFIX) -> tuple[str, ...]:
     """The variant tokens a stem carries, in name order. () for a plain stem.
 
     Read from the name between the cut and the robot, so it cannot disagree with
     what _k_and_cut accepts.
     """
-    m = re.match(_STEM_RE, stem)
+    m = re.fullmatch(re.escape(prefix) + _STEM_SUFFIX, stem)
     if not m:
         return ()
     middle = stem[m.end(2):m.start(3) - len('_robot')]
     return tuple(t for t in middle.split('_') if t)
 
 
-def run_variant_of(stem: str) -> str:
+def run_variant_of(stem: str, prefix: str = RUN_PREFIX) -> str:
     """The suffix this stem's RUN artefacts carry: the replay config, the
     map->odom log, the per-robot slam log. Every variant token is in the run name.
     """
-    v = stem_variants(stem)
+    v = stem_variants(stem, prefix)
     return ''.join(f'_{t}' for t in v)
 
 
-def bag_variant_of(stem: str) -> str:
+def bag_variant_of(stem: str, prefix: str = RUN_PREFIX) -> str:
     """The suffix this stem's stripped BAG carries. The gate only.
 
     An overlay build replays the same bag as the run it is named after -- the
@@ -2522,10 +2526,10 @@ def bag_variant_of(stem: str) -> str:
     NOT appear in a bag path. Getting this wrong would look for a bag that was
     never made, which is the failure this function exists to make impossible.
     """
-    return f'_{GATE_VARIANT}' if GATE_VARIANT in stem_variants(stem) else ''
+    return f'_{GATE_VARIANT}' if GATE_VARIANT in stem_variants(stem, prefix) else ''
 
 
-def _k_and_cut(stem: str, why: str) -> tuple[int, int]:
+def _k_and_cut(stem: str, why: str, prefix: str = RUN_PREFIX) -> tuple[int, int]:
     """(robot, cut) from a corpus map name, or a refusal naming what needs it.
 
     Every variant token is optional, so a travel-gated map, an overlay-built map
@@ -2538,9 +2542,9 @@ def _k_and_cut(stem: str, why: str) -> tuple[int, int]:
     with run_variant_of or bag_variant_of: obs_for_map does, and so does the
     registration A8-A11 reads.
     """
-    m = re.match(_STEM_RE, stem)
+    m = re.fullmatch(re.escape(prefix) + _STEM_SUFFIX, stem)
     if not m:
-        die(f'{stem}: {why}, and both are found from the b2maps naming.')
+        die(f'{stem}: {why}, and both are found from the {prefix} naming.')
     if m.group(1) != m.group(3):
         die(f'{stem}: run k{m.group(1)} but map robot{m.group(3)}. These runs '
             'have one explorer each and its own map is the only one this reads.')
@@ -2646,7 +2650,7 @@ def print_b_predictions(rows: dict, break_name: str | None) -> bool:
 
 
 def print_validation(rows: dict, world: dict, samples: dict,
-                     spawn_rev: str) -> dict:
+                     spawn_rev: str, prefix: str = RUN_PREFIX) -> dict:
     """The A8-A11 tables and the four predictions. Reported, never gated."""
     print('=' * 100)
     print('A8-A11 -- VALIDATION OF THIS EXTRACTOR, the one place world truth '
@@ -2699,7 +2703,7 @@ def print_validation(rows: dict, world: dict, samples: dict,
     # -- make the series ambiguous, so that pair is left out and named.
     by_kc: dict[tuple[int, int], list[str]] = {}
     for stem in rows:
-        by_kc.setdefault(_k_and_cut(stem, 'A9 compares one robot across cuts'),
+        by_kc.setdefault(_k_and_cut(stem, 'A9 compares one robot across cuts', prefix),
                          []).append(stem)
     ambiguous = {kc: s for kc, s in by_kc.items() if len(s) > 1}
     per_robot = {}
@@ -2848,7 +2852,7 @@ def validation_with_room(validation: dict, room) -> dict:
     return dict(items[:at] + [('room', room_record(room))] + items[at:])
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     # The room functions read only the two files --world-path names: no ROS,
     # no git, no map.
     from bag_overlap import add_world_argument, room_from_args
@@ -2858,6 +2862,10 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--map', action='append', dest='maps',
                     help='one map stem; repeatable. Default: the 20 b2maps cuts')
+    ap.add_argument('--prefix', default=RUN_PREFIX, help='run prefix before _kK')
+    ap.add_argument('--folder', type=Path, default=BAGS_DIR, help='stripped bag directory')
+    ap.add_argument('--replay-logs', type=Path, default=LOGS_DIR,
+                    help='ROM replay configs, relay logs and TF captures')
     ap.add_argument('--maps-dir', default=str(MAPS_DIR_DEFAULT),
                     help='default %(default)s (NSK_TRINARY_MAPS_DIR)')
     ap.add_argument('--out', default=str(OUT_DIR_DEFAULT),
@@ -2880,21 +2888,22 @@ def main() -> int:
     ap.add_argument('--no-json', action='store_true',
                     help='print the summaries and write nothing')
     add_world_argument(ap)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     # The room, or None for the knowledge world. Every refusal (exit 2) comes
     # here, before any map, bag or output is opened: a pair that does not hold
     # together or lacks gw_box_face_totals, --spawn-rev with --world-path, and
     # a corpus map stem or folder without --world-path.
     room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
-                          inputs=(*(args.maps or ()), args.maps_dir, args.out),
+                          inputs=(*(args.maps or ()), args.maps_dir, args.out,
+                                  args.prefix, args.folder, args.replay_logs),
                           require=('gw_box_face_totals',))
     if room is None and args.spawn_rev is None:
         args.spawn_rev = SPAWN_REV
 
     maps_dir = Path(args.maps_dir)
     out_dir = Path(args.out)
-    stems = args.maps or corpus_stems()
+    stems = args.maps or corpus_stems(args.prefix)
 
     radius, radius_where = read_robot_radius()
     params = Params(g=2.0 * radius)
@@ -2953,10 +2962,11 @@ def main() -> int:
         for stem, row in rows.items():
             k, cut = _k_and_cut(stem, 'Part B needs the bag, the replay config '
                                       'and the relay log. Pass --no-obs for '
-                                      'other maps')
+                                      'other maps', args.prefix)
             row['b1_off_sample'] = obs_for_map(
                 row['graph'], stem, k, cut, row['grid'], params,
-                break_name=args.break_name)
+                bags_dir=args.folder.resolve(), prefix=args.prefix,
+                logs_dir=args.replay_logs.resolve(), break_name=args.break_name)
             print(obs_summary_line(row['graph']))
         print()
         print_b_predictions(rows, args.break_name)
@@ -2966,7 +2976,6 @@ def main() -> int:
         from fit_world_transform import resolve_spawn_poses     # numpy/yaml only
         import robot_divergence as rd
 
-        rd.MAPS_DIR = maps_dir      # the imported registration reads this global
         if room is None:
             spawn = resolve_spawn_poses(args.spawn_rev)
             world = sdf_wall_faces(params.l_min)
@@ -2977,8 +2986,10 @@ def main() -> int:
         for stem, row in rows.items():
             k, cut = _k_and_cut(stem, 'A8-A11 need the robot, the cut and the '
                                       'map->odom log. Pass --no-validate for '
-                                      'other maps')
-            reg = rd.register_map(k, cut, spawn[k], run_variant_of(stem))
+                                      'other maps', args.prefix)
+            reg = rd.register_map(k, cut, spawn[k], run_variant_of(stem, args.prefix),
+                                  prefix=args.prefix, maps_dir=maps_dir,
+                                  logs_dir=args.replay_logs.resolve())
             graph = row['graph']
             if [round(v, 12) for v in reg['yaml_origin']] != \
                     [round(v, 12) for v in graph['origin']]:
@@ -2990,7 +3001,7 @@ def main() -> int:
             row['validation'] = validate_map(graph, ew, spawn, k, world,
                                              samples, graph['resolution'],
                                              radius, row.get('b1_off_sample'))
-        validation = print_validation(rows, world, samples, args.spawn_rev)
+        validation = print_validation(rows, world, samples, args.spawn_rev, args.prefix)
         if room is not None:
             validation = validation_with_room(validation, room)
 
