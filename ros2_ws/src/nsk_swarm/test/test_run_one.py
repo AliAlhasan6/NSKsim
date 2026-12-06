@@ -340,3 +340,18 @@ def test_stale_installed_launch_refused(monkeypatch, tmp_path):
         launch.write_text(data)
     with pytest.raises(ValueError, match='install differs'):
         host.source_check(tmp_path/'worlds/gen/room_74.sdf')
+
+
+@pytest.mark.parametrize('argv,expected', [
+    (['bash', '-c', 'SLAM_TOOLBOX_OVERLAY=/src/slam_toolbox_ws_extfix/install python3 run_one.py'], False),
+    (['wrapper', '--', 'ros2', 'launch', 'nsk_swarm'], False),
+    (['python3', '/opt/ros/jazzy/bin/ros2', 'bag', 'record'], True),
+    (['python3', '/opt/ros/jazzy/bin/ros2', 'launch', 'nsk_swarm', 'explore.launch.py'], True),
+    (['/opt/ros/jazzy/lib/nav2_controller/controller_server', '--ros-args'], True),
+    (['ruby', '/usr/bin/gz', 'sim', '-r'], True),
+    (['gz sim server'], True),
+    (['/opt/ros/jazzy/lib/slam_toolbox/async_slam_toolbox_node'], True),
+    (['bash', 'experiments/slam/record_run.sh'], True),
+])
+def test_conflicting_command_identifies_running_program(argv, expected):
+    assert host.conflicting_command(argv) is expected

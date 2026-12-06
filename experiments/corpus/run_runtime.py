@@ -15,10 +15,32 @@ import build_offline as offline
 
 ROOT = Path(offline.REPO_ROOT)
 PKG = Path('ros2_ws/src/nsk_swarm')
-CONFLICT = re.compile(r'(?:^|[/ ])(?:gz sim|gz-sim[^ /]*|parameter_bridge|[^ /]*slam_toolbox[^ /]*|'
-                      r'ros2 bag (?:play|record)|record_run\.sh|controller_server|lifecycle_manager|'
-                      r'bt_navigator|planner_server|behavior_server|velocity_smoother|collision_monitor|'
-                      r'waypoint_follower|smoother_server|robot_node|nsk_engine|free_space_relay|nsk_swarm)(?:[/ ]|$)')
+CONFLICT = re.compile(r'(?:gz-sim[^/]*|parameter_bridge|[^/]*slam_toolbox[^/]*|record_run\.sh|'
+                      r'controller_server|lifecycle_manager|bt_navigator|planner_server|behavior_server|'
+                      r'velocity_smoother|collision_monitor|waypoint_follower|smoother_server|'
+                      r'robot_node|nsk_engine|free_space_relay)')
+
+
+def conflicting_command(argv):
+    """Match the running program, including interpreter scripts and ROS subcommands."""
+    if not argv:
+        return False
+    program, *args = argv
+    if re.fullmatch(r'python[0-9.]*|ruby[0-9.]*|bash|sh', Path(program).name):
+        while args and args[0] in ('-u', '-B', '-O', '-E'):
+            args = args[1:]
+        if not args or args[0].startswith('-'):
+            return False
+        program, *args = args
+    name = Path(program).name
+    if name == 'ros2':
+        return (args[:2] in (['bag', 'record'], ['bag', 'play']) or
+                (args[:1] in (['launch'], ['run']) and len(args) >= 2
+                 and args[1] in ('nsk_swarm', 'slam_toolbox', 'nav2_bringup')))
+    # gz can rewrite argv[0] to a process title such as "gz sim server".
+    return (name.startswith('gz sim ') or name == 'gz sim' or
+            (name == 'gz' and args[:1] == ['sim']) or
+            'nsk_swarm' in Path(program).parts or bool(CONFLICT.fullmatch(name)))
 
 
 def digest(data):
@@ -126,9 +148,9 @@ class Runtime:
     def conflicts(self):
         found = {}
         for proc in psutil.process_iter(['pid', 'cmdline']):
-            cmd = ' '.join(proc.info['cmdline'] or [])
-            if CONFLICT.search(cmd):
-                found[proc.pid] = cmd
+            argv = proc.info['cmdline']
+            if conflicting_command(argv):
+                found[proc.pid] = ' '.join(argv)
         return found
 
     def start(self, role, argv, logfile, extra=None):
