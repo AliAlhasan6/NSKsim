@@ -1004,11 +1004,14 @@ class Builder:
         # ── [3/4] strip, once per cut (BAT:835-861) ──
         say()
         say('  [3/4] strip the RAW bag, with the travel gate')
+        strip_start = time.monotonic()
         rc, _text = self.proc.run(
             ['python3', STRIP, self.bag, n['slamin'], '--start', start,
              '--duration', dur, '--travel-gate', str(self.k)],   # BAT:855-858
             n['strip_log'])
+        entry['strip']['wall_s'] = round(time.monotonic() - strip_start, 3)
         entry['strip']['exit'] = rc
+        self.write_summary()
         if rc != 0:                                               # BAT:859
             self._stop_run(entry, f"{n['bagrun']}: strip_bag_for_offline_slam.py "
                                   f"failed ({n['strip_log']})")
