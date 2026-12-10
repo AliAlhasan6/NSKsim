@@ -113,24 +113,48 @@ def atomic_text(path, text):
     tmp.replace(path)
 
 
+INDEX_COLUMNS = (
+    'run', 'status', 'failed_stage', 'exit_code', 'attempt', 'robot', 'room_seed',
+    'head', 'truth_sha256', 'package_sha256', 'sim_to_wall', 'record', 'bag', 'logs',
+    'draws', 'explorer_outcome', 'defect_lines', 'fit_scores', 'coverage', 'graphs', 'stages',
+)
+
+
+def index_row(record):
+    row = {}
+    for key in INDEX_COLUMNS:
+        value = record.get(key)
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, separators=(',', ':'))
+        row[key] = '' if value is None else str(value)
+    return row
+
+
+def reserved_artifact(folder, maps, run):
+    bag = folder/run
+    if bag.exists():
+        return bag
+    for parent, pattern in ((folder, run + '_*'), (maps, run + '_*'), (folder.parent, '*_' + run + '_*')):
+        path = next(parent.glob(pattern), None)
+        if path is not None:
+            return path
+    return None
+
+
 def index_records(folder, records):
     path = folder/'runs.tsv'
     old = read(path)
-    cols = ('run', 'status', 'failed_stage', 'exit_code', 'attempt', 'robot', 'room_seed',
-            'head', 'truth_sha256', 'package_sha256', 'sim_to_wall', 'record', 'bag', 'logs',
-            'draws', 'explorer_outcome', 'defect_lines', 'fit_scores', 'coverage', 'graphs', 'stages')
     names = set()
     if old:
-        require(old.splitlines()[0].split('\t') == list(cols), 'unexpected runs.tsv header')
+        require(old.splitlines()[0].split('\t') == list(INDEX_COLUMNS), 'unexpected runs.tsv header')
         names = {row['run'] for row in csv.DictReader(io.StringIO(old), delimiter='\t')}
     buf = io.StringIO()
-    writer = csv.DictWriter(buf, cols, delimiter='\t', lineterminator='\n', extrasaction='ignore')
+    writer = csv.DictWriter(buf, INDEX_COLUMNS, delimiter='\t', lineterminator='\n')
     if not old:
         writer.writeheader()
     for record in records:
         if record['run'] not in names:
-            writer.writerow({key: json.dumps(v, separators=(',', ':')) if isinstance(v, (dict, list)) else v
-                             for key, v in record.items()})
+            writer.writerow(index_row(record))
             names.add(record['run'])
     if buf.tell() and names:
         atomic_text(path, old + buf.getvalue())
@@ -551,8 +575,7 @@ def main(argv=None, *, root=ROOT, runtime=None):
         if recovered:
             reserved = index_records(a.folder, recovered)
         # A partial directory without a journal also reserves its run name.
-        if (a.run in reserved or a.bag.exists() or any(a.folder.glob(a.run + '_*')) or
-                any(a.maps.glob(a.run + '_*')) or any(a.logs.glob('*_' + a.run + '_*'))):
+        if a.run in reserved or reserved_artifact(a.folder, a.maps, a.run):
             print(f'attempt already exists: {a.run}', file=sys.stderr)
             return 2
         previous = {}
