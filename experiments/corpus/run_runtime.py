@@ -51,11 +51,12 @@ def command(argv, **kwargs):
     return subprocess.check_output(argv, cwd=ROOT, timeout=60, **kwargs)
 
 
-def sourced_env():
+def sourced_env(extra=None):
     # Start with a clean search path. The root setup chains its build dependency
     # (nsk_swarm_interfaces) itself. The application must resolve to the root install.
     env = {k: v for k, v in os.environ.items() if not k.startswith(
         ('AMENT_', 'COLCON_', 'CMAKE_', 'PYTHON', 'LD_LIBRARY_', 'ROS_PACKAGE_'))}
+    env.update(extra or {})
     env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
     raw = command(['bash', '--noprofile', '--norc', '-c',
                    'source /opt/ros/jazzy/setup.bash >&2 && source install/setup.bash >&2 && env -0'],

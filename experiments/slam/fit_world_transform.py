@@ -278,7 +278,7 @@ def rel(p: Path) -> str:
 
 # ─────────────────────────────── inputs ─────────────────────────────────────
 
-def load_map(n: int, stem: str | None = None) -> dict:
+def load_map(n: int, stem: str | None = None, *, maps_dir: Path | None = None) -> dict:
     """Occupied cells plus every YAML field the placement depends on.
 
     resolution is read, never assumed: these maps carry 0.10000000149011612,
@@ -290,8 +290,9 @@ def load_map(n: int, stem: str | None = None) -> dict:
     from PIL import Image
 
     stem = MAP_STEM if stem is None else stem
-    pgm = MAPS_DIR / f'{stem}{n}.pgm'
-    meta_path = MAPS_DIR / f'{stem}{n}.yaml'
+    maps_dir = MAPS_DIR if maps_dir is None else maps_dir
+    pgm = maps_dir / f'{stem}{n}.pgm'
+    meta_path = maps_dir / f'{stem}{n}.yaml'
     for p in (pgm, meta_path):
         if not p.is_file():
             die(f'map input not found: {p}')
@@ -995,7 +996,12 @@ def main() -> None:
     ap.add_argument('--out-dir', default=None,
                     help='where the JSON and the PNGs are written (default '
                          'experiments/logs/)')
+    ap.add_argument('--maps-dir', type=Path, help='directory containing this replay’s map pair')
+    ap.add_argument('--tf-path', type=Path, help='exact TF capture for a single robot')
     args = ap.parse_args()
+    if args.tf_path is not None and (not args.robot or len(args.robot) != 1
+            or args.tf_path.name != f'map_to_odom_{args.run}_robot_{args.robot[0]}.txt'):
+        ap.error('--tf-path requires one robot and its run-specific capture')
 
     RUN = args.run
     MAP_STEM = f'{RUN}_robot'
@@ -1009,7 +1015,7 @@ def main() -> None:
     # The room, or None for the knowledge world. Every refusal (exit 2) comes
     # here, before any map, bag or output is opened.
     room = room_from_args(args, {'--spawn-rev': args.spawn_rev},
-                          inputs=(args.run, args.bag, args.out_dir))
+                          inputs=(args.run, args.bag, args.out_dir, args.maps_dir, args.tf_path))
     if room is None and args.spawn_rev is None:
         args.spawn_rev = BAG_ERA_REV
     out_dir = OUT_DIR if args.out_dir is None else Path(args.out_dir)
@@ -1091,8 +1097,9 @@ def main() -> None:
 
     results, png_paths = {}, {}
     for n in robots:
-        m = load_map(n)
-        mto, mto_path = load_map_to_odom(n)
+        m = load_map(n) if args.maps_dir is None else load_map(n, maps_dir=args.maps_dir)
+        mto, mto_path = (load_map_to_odom(n) if args.tf_path is None
+                         else read_map_to_odom(args.tf_path))
         print(f'robot_{n}: {m["width"]}x{m["height"]} cells, {m["n_occupied"]} occupied, '
               f'res={m["resolution"]!r}, md5={m["md5"][:12]}...')
         print(f'  map_T_odom: x={mto[0]:+.3f} y={mto[1]:+.3f} yaw={math.degrees(mto[2]):+.2f} deg '

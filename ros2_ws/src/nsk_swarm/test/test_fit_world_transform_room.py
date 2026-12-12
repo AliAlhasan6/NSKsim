@@ -481,3 +481,26 @@ def test_no_bag_in_a_room_leaves_the_truth_files_spawns_unverified(
     assert code == 0
     assert ('  spawn table UNVERIFIED -- pass --bag to corroborate it against '
             'the parked robots') in out.splitlines()
+
+
+def test_explicit_recovery_map_and_tf_reach_fitter(room74, tmp_path, monkeypatch, capsys):
+    load = fwt.load_map
+    Stubs(tmp_path, parked=room_spawns()).install(monkeypatch)
+    monkeypatch.setattr(fwt, 'load_map', load)
+    run = 'b3_room_74_a1_k3_cut1200_gated_extfix'
+    pgm = tmp_path / f'{run}_robot3.pgm'
+    pgm.write_bytes(b'P5\n2 2\n255\n' + bytes([0, 0, 0, 254]))
+    pgm.with_suffix('.yaml').write_text('resolution: 0.1\norigin: [0, 0, 0]\n'
+                                       'negate: 0\noccupied_thresh: 0.65\n')
+    tf = tmp_path / f'map_to_odom_{run}_robot_3.txt'
+    tf.write_text('- Translation: [0.2, 0.1, 0]\n- Rotation: in RPY (radian) [0, 0, 0.1]\n')
+    out = tmp_path / 'fits'
+    code, _, err = run_main(monkeypatch, capsys, '--run', run, '--robot', '3', '--world-path',
+                            str(room74.world), '--maps-dir', str(tmp_path), '--tf-path', str(tf),
+                            '--out-dir', str(out))
+    assert (code, err) == (0, '')
+    record, = out.glob(f'world_fit_{run}_*.json')
+    robot = json.loads(record.read_text())['robots']['robot_3']
+    assert (robot['pgm_path'], robot['yaml_path'], robot['map_to_odom_path']) == (
+        str(pgm), str(pgm.with_suffix('.yaml')), str(tf))
+    assert robot['map_T_odom']['yaw_rad'] == 0.1

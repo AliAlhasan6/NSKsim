@@ -80,6 +80,34 @@ def coverage_pass(m):
     return 100 * free >= 99 * reachable
 
 
+def fit_score(path, replay, k, names, root, bag, truth_sha):
+    fit = record_at(path)
+    robot = fit['robots'][f'robot_{k}']
+    require(fit['run'] == replay and robot['pgm'] == Path(names['pgm']).name
+            and (root/fit['spawn_rev_corroborated_against']).resolve() == bag
+            and robot['pgm_md5'] == hashlib.md5(Path(names['pgm']).read_bytes()).hexdigest()
+            and fit['room']['truth_sha256'] == truth_sha
+            and (root/robot['map_to_odom_path']).resolve() == Path(names['map_to_odom']),
+            f'{path}: wrong fitter inputs')
+    score, = [c['score'] for c in robot['conventions']['A']['analytic_candidates']
+              if c['label'] == 'world_T_odom o inverse(map_T_odom)']
+    require(type(score) in (float, int) and 0 <= score <= 1, 'invalid analytic score')
+    return score
+
+
+def coverage_result(measurement, names, robot, world, root, truth_sha):
+    require(measurement['robot'] == robot and measurement['replay'] == names['cutrun']
+            and measurement['inputs']['truth']['sha256'] == truth_sha,
+            'coverage names different inputs')
+    for key, path in {'world': world, 'truth': world.with_suffix('.truth.json'),
+                      'pgm': Path(names['pgm']), 'yaml': Path(names['yaml']),
+                      'tf': Path(names['map_to_odom'])}.items():
+        source = measurement['inputs'][key]
+        require((root/source['path']).resolve() == path and
+                source['sha256'] == digest(path.read_bytes()), f'coverage input mismatch: {key}')
+    return coverage_pass(measurement)
+
+
 def seed_draws(text):
     require(re.search(r'\[nsk_engine\]: Seed:\s+0\s*$', text, re.M), 'engine seed 0 missing')
     rows = sorted(tuple(map(int, row)) for row in re.findall(
@@ -392,33 +420,15 @@ class Attempt:
                 self.tool(f'fit_{cut}', [py, 'experiments/slam/fit_world_transform.py',
                                          *raw, '--run', replay, '--out-dir', out])
                 path, = out.glob(f'world_fit_{replay}_*.json')
-                fit = record_at(path)
-                robot = fit['robots'][f'robot_{k}']
-                require(fit['run'] == replay and robot['pgm'] == Path(names['pgm']).name
-                        and (self.root/fit['spawn_rev_corroborated_against']).resolve() == self.bag
-                        and robot['pgm_md5'] == hashlib.md5(Path(names['pgm']).read_bytes()).hexdigest()
-                        and fit['room']['truth_sha256'] == self.record['truth_sha256']
-                        and (self.root/robot['map_to_odom_path']).resolve() == Path(names['map_to_odom']),
-                        f'{path}: wrong fitter inputs')
-                score, = [c['score'] for c in robot['conventions']['A']['analytic_candidates']
-                          if c['label'] == 'world_T_odom o inverse(map_T_odom)']
-                require(type(score) in (float, int) and 0 <= score <= 1, 'invalid analytic score')
+                score = fit_score(path, replay, k, names, self.root, self.bag, self.record['truth_sha256'])
                 self.record['fit_scores'][cut] = {'score': score, 'file': str(path)}
             require(score >= WELL_FIT_FLOOR, f'cut1200 analytic score {score} below {WELL_FIT_FLOOR}')
         with self.stage('coverage'):
             self.tool('coverage', [py, 'experiments/analysis/room_coverage.py', *common,
                                    '--map', names['pgm'], '--tf-path', names['map_to_odom']])
             measurement = record_at(self.file('coverage.log'))
-            require(measurement['robot'] == self.k and measurement['replay'] == names['cutrun']
-                    and measurement['inputs']['truth']['sha256'] == self.record['truth_sha256'],
-                    'coverage names different inputs')
-            for key, path in {'world': self.world, 'truth': self.world.with_suffix('.truth.json'),
-                              'pgm': Path(names['pgm']), 'yaml': Path(names['yaml']),
-                              'tf': Path(names['map_to_odom'])}.items():
-                source = measurement['inputs'][key]
-                require((self.root/source['path']).resolve() == path and
-                        source['sha256'] == digest(path.read_bytes()), f'coverage input mismatch: {key}')
-            passed = coverage_pass(measurement)
+            passed = coverage_result(measurement, names, self.k, self.world, self.root,
+                                     self.record['truth_sha256'])
             self.record['coverage'] = measurement
             require(passed, 'cut1200 coverage below 99 percent')
         with self.stage('graphs'):

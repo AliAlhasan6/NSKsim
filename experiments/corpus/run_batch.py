@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import run_one as one
+import k3_recovery as recovery
 
 SHAKEDOWN = [('knowledge', 0), ('knowledge', 1)]
 TRIAL = [(room, k) for room in ('74', '105', '842') for k in range(5)]
@@ -119,7 +120,7 @@ def check_graph_record(folder, attempt, record):
             raise Pause(edge, 'missing or conflicting recorded edge file', attempt)
 
 
-def load_attempt(root, folder, attempt, rows, references):
+def load_attempt(root, folder, attempt, rows, references, *, inspect_k3=False):
     run, path = attempt.run, attempt.journal(folder)
     receipt = attempt.receipt(folder)
     dispatch = read_json(receipt, attempt) if receipt.exists() else None
@@ -157,6 +158,12 @@ def load_attempt(root, folder, attempt, rows, references):
         build_exit = record.get('tool_exits', {}).get('build')
         if status == 'interrupted' or 130 in (code, build_exit):
             raise Pause(path, 'interrupted attempt requires review', attempt, 130)
+        if inspect_k3:
+            if (run != recovery.RUN or not dispatch or status != 'failed' or code != 3
+                    or build_exit != 3 or record['failed_stage'] != 'extfix'):
+                raise Pause(path, 'recovery requires the original dispatched K3 stage-11 failure', attempt)
+            seed_reference(record, references)
+            return record
         for special in (one.offline.EXIT_THREE_FAILURES, one.offline.EXIT_LEFTOVER_SURVIVED):
             if special in (code, build_exit):
                 raise Pause(path, f'build exit {special} requires a chat ruling; keep the original bag', attempt)
@@ -203,16 +210,46 @@ def coverage_referral(record):
     return '; stage 13 has no confirmed measured shortfall'
 
 
-def plan(root, folder, phase):
+def plan(root, folder, phase, *, recover=False, summary=None):
     """Inspect the entire selected phase before admitting even its first missing slot."""
     refs, completed, pending = [], [], []
     slots = SHAKEDOWN + (TRIAL if phase == 'trial' else [])
     pairs = [(Attempt(room, k, 1), Attempt(room, k, 2)) for room, k in slots]
     attempts = {attempt.run: attempt for pair in pairs for attempt in pair}
     rows = read_index(folder, attempts)
+    reached_recovery = False
     for first, second in pairs:
-        original = load_attempt(root, folder, first, rows, refs)
+        # A rewritten journal must not turn this registered build into an
+        # ordinary attempt-2 retry, even before recovery has been reserved.
+        inspect_k3 = first.run == recovery.RUN and (
+            recover or os.path.lexists(recovery.directory(folder))
+            or os.path.lexists(folder/f'{first.run}_build_offline.json'))
+        original = load_attempt(root, folder, first, rows, refs, inspect_k3=inspect_k3)
         retry = load_attempt(root, folder, second, rows, refs)
+        if reached_recovery and (original or retry):
+            raise Pause(first.journal(folder), 'later trial evidence precedes formal K3 recovery', first)
+        if inspect_k3:
+            job = recovery.Recovery(root)
+            if not original or retry:
+                raise Pause(job.out, 'recovery requires K3 attempt 1 alone', first)
+            if pending:
+                raise Pause(pending[0].journal(folder), 'unresolved attempt before K3', pending[0])
+            if recover:
+                if os.path.lexists(job.out):
+                    raise Pause(job.out, 'recovery already reserved; inspect its evidence', first)
+                reached_recovery = True
+                pending.append(first)
+            else:
+                if not os.path.lexists(job.out):
+                    raise Pause(first.journal(folder), 'build exit 3; awaiting Amendment 5 recovery', first)
+                try:
+                    job.verify(original)
+                except Exception as exc:
+                    raise Pause(job.out, str(exc), first) from exc
+                completed.append(first)
+                if summary is not None:
+                    summary.update(completed_result(phase, first, folder))
+            continue
         if retry and (not original or original['status'] != 'failed' or first.room == 'knowledge'):
             raise Pause(second.journal(folder), 'unexpected second attempt; review both attempts', second)
         if first.room == 'knowledge':
@@ -285,32 +322,71 @@ def result(phase, attempt, outcome, path, **details):
                 outcome=outcome, evidence=str(path), **details)
 
 
+def completed_result(phase, attempt, folder):
+    path = recovery.directory(folder)/'completion.json'
+    if attempt.run == recovery.RUN and path.exists():
+        return result(phase, attempt, 'complete', path, original=str(attempt.journal(folder)),
+                      original_failures=3, original_rate=1.0, recovery_rate=0.5, recovery_outcome='passed')
+    return result(phase, attempt, 'complete', attempt.journal(folder))
+
+
+def recovery_pause(folder):
+    """Report Amendment 5 provenance without treating an unverified marker as success."""
+    out = recovery.directory(folder)
+    if not os.path.lexists(out):
+        return {}
+    outcome = 'reserved; completion unverified'
+    if (out/'outcome.json').is_file():
+        outcome = 'paused'
+    return dict(recovery=dict(id=recovery.ID, original_failures=3, original_rate=1.0,
+                              recovery_rate=0.5, outcome=outcome, evidence=str(out)))
+
+
 def main(argv=None, *, root=one.ROOT):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--phase', required=True, choices=('shakedown', 'trial'))
-    phase = parser.parse_args(argv).phase
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--phase', choices=('shakedown', 'trial'))
+    action.add_argument('--recover', choices=(recovery.ID,), help='run the single Amendment 5 recovery and stop')
+    args = parser.parse_args(argv)
+    phase = args.phase or 'recovery'
     folder = root/'experiments/logs/b3'
     dispatcher = Dispatcher()
     handlers = {sig: signal.signal(sig, dispatcher.stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     attempt = None
+    recovery_summary = {}
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with locked(folder/'.batch.lock') as lock:
             while True:
-                with locked(folder/'.runner.lock'):
-                    completed, attempt = plan(root, folder, phase)
+                with locked(folder/'.runner.lock') as runner_lock:
+                    if args.recover:
+                        _, attempt = plan(root, folder, 'trial', recover=True)
+                        job = recovery.Recovery(root)
+                        if not attempt or attempt.run != recovery.RUN:
+                            raise Pause(job.out, 'K3 is not the next eligible trial slot', attempt)
+                        try:
+                            job.execute(read_json(attempt.journal(folder), attempt), (lock, runner_lock), dispatcher)
+                        except Exception as exc:
+                            raise Pause(job.out, str(exc), attempt, 130 if dispatcher.interrupted else 2) from exc
+                        print(json.dumps(completed_result(phase, attempt, folder)))
+                        return 0
+                    recovery_summary.clear()
+                    completed, attempt = plan(root, folder, phase, summary=recovery_summary)
                 if dispatcher.interrupted:
                     raise Pause(folder/'.batch.lock', 'batch interrupted between attempts', attempt, 130)
                 if attempt is None:
                     print(json.dumps(dict(phase=phase, outcome='complete', next_action='Work review', runs=[
-                        result(phase, a, 'complete', a.journal(folder)) for a in completed])))
+                        completed_result(phase, a, folder) for a in completed])))
                     return 0
                 print(json.dumps(result(phase, attempt, 'dispatch', attempt.receipt(folder))), flush=True)
                 code = dispatcher.launch(root, folder, attempt, lock)
                 print(json.dumps(result(phase, attempt, 'child exited', attempt.journal(folder),
                                         exit_code=code)), flush=True)
     except Pause as exc:
-        print(json.dumps(result(phase, exc.attempt or attempt, 'paused', exc.path, reason=str(exc))))
+        details = recovery_pause(folder) if phase in ('trial', 'recovery') else {}
+        if recovery_summary:
+            details['recovery'] = recovery_summary
+        print(json.dumps(result(phase, exc.attempt or attempt, 'paused', exc.path, reason=str(exc), **details)))
         return exc.code
     except OSError as exc:
         print(json.dumps(result(phase, attempt, 'paused', exc.filename or folder, reason=str(exc))))
