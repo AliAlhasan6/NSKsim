@@ -1,6 +1,6 @@
-# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.4, registered 24 Oct 2026)
+# SPEC B3 step 2 — corpus runner, coverage check, trial (v1.5, registered 24 Oct 2026)
 
-Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026); v1.3 adds amendment 3 (item (b), 26 Oct 2026). v1.4 adds amendment 4 (item (c), 4 Dec 2026). The rulings of
+Status: **v1, registered 24 Oct 2026**, by the commit that adds this file; v1.1 adds amendment 1 (item (b), 24 Oct 2026); v1.2 adds amendment 2 (item (b), 26 Oct 2026); v1.3 adds amendment 3 (item (b), 26 Oct 2026). v1.4 adds amendment 4 (item (c), 4 Dec 2026). v1.5 adds amendment 5 (room 74 K3 cut1200 recovery, 11 Dec 2026). The rulings of
 §1 and the tests of §3 are fixed from the v1 commit, as amended below. Amendment 4 closes
 §4 item 1. Items 2 and 3 remain open. Item 3 requires an amendment before step 3.
 
@@ -417,6 +417,8 @@ Then the runner and the batch driver. Simulation comes last (§1.5).
 - **BAT's per-cut gates (X7)** apply: at most one dropped scan, the segment's first
   (RDM:684–689; BAT:895–904), and no leftover relay or slam_toolbox (BAT:906–921). A failed
   gate is a failed build, as in X2.
+- [Amendment 5](#amendment-5-11-dec-2026-room-74-k3-cut1200-recovery) records Work’s
+  ruling after the third failed cut1200 build for room 74 K3.
 - **Leftovers (A2).** Before redoing a build after a failed leftover gate, the driver stops
   the leftover as teardown does (SIGTERM, then SIGKILL 30 s later; §1.7) and logs it. One
   that survives SIGKILL pauses the batch for a chat ruling. While a leftover lives, ROM
@@ -719,3 +721,47 @@ whole percent (S1:357–360). The stage 13 measurement implementation is recorde
 
 k0 and k4 shared the minimum, `151232/151268` (99.97620118%). Rounding that minimum
 down to a whole percent gave the approved 99% threshold.
+
+## Amendment 5 (11 Dec 2026): room 74 K3 cut1200 recovery
+
+5.1 **Evidence for the ruling.** At `8df2bce`, the three `RATE=1.0` cut1200 builds
+of `b3_room_74_a1_k3` failed the §1.9 logged-drop gate. The late scan stamps were
+852.200 and 869.000 s on build 1, 808.200 and 856.200 s on build 2, and 869.000 s
+on build 3. The build record is `experiments/logs/b3/b3_room_74_a1_k3_build_offline.json`.
+One isolated `RATE=0.5` diagnostic on the same segment passed all per-build gates.
+Its only logged drop was the first scan at 32.400 s. Its PGM was byte-identical to
+the retained failed build’s PGM. This result supports sensitivity to replay timing.
+One replay cannot establish the cause of the drops or how reliably half rate avoids them.
+
+The diagnostic bundle is `experiments/logs/b3test/b3_room_74_a1_k3_cut1200_rate05_diagnostic_20261211/`.
+Its original `SHA256SUMS` verifies all 30 entries from that directory (manifest SHA-256
+`f42e7c8032b765b193fb0b1180b6c7d66185b088bfe8eba799d340a285a60105`).
+The command, configuration, logs, TF capture, maps and verdict can be reviewed there.
+For absolute output paths recorded under `/tmp/nsksim-k3-half-g9uBxQIf/`, use the same
+relative path inside the bundle. The copied `ros/log/latest` link resolves locally.
+The bag, production comparison files, Jazzy install and patched overlay are external
+references. The diagnostic serves only as evidence for Work’s ruling.
+
+5.2 **One formal recovery.** Work allows exactly one `RATE=0.5` replay for
+`b3_room_74_a1_k3`, cut1200, from the original retained segment
+`experiments/logs/b3/b3_room_74_a1_k3_cut1200_gated_slamin/`. Verify its MCAP SHA-256
+`1b22da21376968473f83e3430ec4a2f9daa89b5e73f29e8910f4148acb324907` before replay.
+Keep robot 3, the recorded clock, relay, deterministic parameters, patched libraries and
+all §1.9 acceptance gates. Playback rate is the sole experimental change. All other
+cuts and runs retain the `RATE=1.0` default.
+
+Use the recovery identity `b3_room_74_a1_k3_cut1200_recovery_01`. Reserve its own
+directory at `experiments/logs/b3/recoveries/b3_room_74_a1_k3_cut1200_recovery_01/`
+before replay. Keep the command, input and library hashes, effective settings, replay
+logs, TF capture, map pair, output hashes and gate verdict there. Preserve the original
+failed attempt journal, its `runs.tsv` row, dispatch receipt, build record, logs and
+maps. Reuse the accepted 60, 120 and 240 s builds. Recovery belongs to simulation
+attempt 1 and leaves simulation attempt 2 unspent.
+
+5.3 **Disposition and restart.** A failed or interrupted recovery pauses the batch for
+Work review. A passing replay admits the registered fit, coverage and four-cut graph
+checks (§§1.4, 1.6 and 1.8). Record their results separately under the recovery
+directory, binding the recovered cut1200 map and the three accepted cuts to the
+original attempt. K4 becomes eligible only once the batch planner can recognize and
+verify that separate K3 completion record on restart. Every later trial summary must
+report the three original `RATE=1.0` failures and the formal recovery’s rate and outcome.
