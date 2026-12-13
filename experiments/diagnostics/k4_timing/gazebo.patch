@@ -1,0 +1,89 @@
+--- a/src/systems/pose_publisher/PosePublisher.cc
++++ b/src/systems/pose_publisher/PosePublisher.cc
+@@ -16,6 +16,7 @@
+  */
+
+ #include "PosePublisher.hh"
++#include "k4_probe.hh"
+
+ #include <google/protobuf/arena.h>
+
+@@ -90,6 +91,7 @@
+
+   /// \brief publisher for pose data
+   public: transport::Node::Publisher posePub;
++  public: k4::Writer *poseTrace = nullptr;
+
+   /// \brief True to publish static transforms to a separate topic
+   public: bool staticPosePublisher = false;
+@@ -297,6 +299,7 @@
+   {
+     this->dataPtr->posePub =
+       this->dataPtr->node.Advertise<msgs::Pose>(poseTopic);
++    this->dataPtr->poseTrace = k4::bind(poseTopic, k4::Stage::emission);
+     if (this->dataPtr->staticPosePublisher)
+     {
+       this->dataPtr->poseStaticPub =
+@@ -601,7 +604,11 @@
+
+     // publish individual pose msgs
+     if (!this->usePoseV)
++    {
++      if (&_publisher == &this->posePub)
++        k4::tap(this->poseTrace, _stampMsg.sec(), _stampMsg.nsec());
+       _publisher.Publish(this->poseMsg);
++    }
+   }
+
+   // publish pose vector msg
+--- a/src/SimulationRunner.hh
++++ b/src/SimulationRunner.hh
+@@ -27,6 +27,7 @@
+
+ #include <atomic>
+ #include <chrono>
++#include "k4_probe.hh"
+ #include <functional>
+ #include <list>
+ #include <memory>
+@@ -462,6 +463,7 @@
+
+       /// \brief Clock publisher for the root `/clock` topic.
+       private: gz::transport::Node::Publisher rootClockPub;
++      private: k4::Writer *clockTrace = nullptr;
+
+       /// \brief Name of world being simulated.
+       private: std::string worldName;
+--- a/src/SimulationRunner.cc
++++ b/src/SimulationRunner.cc
+@@ -564,7 +564,10 @@
+
+   // Only publish to root topic if no others are.
+   if (this->rootClockPub.Valid())
++  {
++    k4::tap(this->clockTrace, clockMsg.sim().sec(), clockMsg.sim().nsec());
+     this->rootClockPub.Publish(clockMsg);
++  }
+ }
+
+ namespace {
+@@ -868,6 +871,7 @@
+              << std::endl;
+       this->rootClockPub = this->node->Advertise<msgs::Clock>(
+           "/clock");
++      this->clockTrace = k4::bind("/clock", k4::Stage::emission);
+     }
+   }
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -291,6 +291,9 @@
+   )
+ endif()
+
++target_link_libraries(gz-sim8 PRIVATE "${K4_PROBE_LIBRARY}")
++target_link_libraries(gz-sim8-pose-publisher-system PRIVATE "${K4_PROBE_LIBRARY}")
++
+ if(TARGET doc)
+   file(COPY ${CMAKE_SOURCE_DIR}/tutorials/files/ DESTINATION ${CMAKE_BINARY_DIR}/doxygen/html/files/)
+ endif()

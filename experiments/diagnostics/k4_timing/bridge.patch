@@ -1,0 +1,55 @@
+--- a/src/factory.hpp
++++ b/src/factory.hpp
+@@ -32,6 +32,7 @@
+ #include <rclcpp/subscription_options.hpp>
+
+ #include "factory_interface.hpp"
++#include "k4_bridge.hh"
+
+ template<class T, class = void>
+ struct has_header : std::false_type
+@@ -150,10 +151,12 @@
+     if (pub == nullptr) {
+       return;
+     }
++    k4::BridgeTaps<ROS_T, GZ_T> taps(topic_name, pub->get_topic_name());
+     std::function<void(const GZ_T &)> subCb =
+-      [this, pub, gz_to_ros_parameters](const GZ_T & _msg)
+-      {
+-        this->gz_callback(_msg, pub, gz_to_ros_parameters);
++      [this, pub, gz_to_ros_parameters, taps](const GZ_T & _msg)
++      {
++        taps.received(_msg);
++        this->gz_callback(_msg, pub, gz_to_ros_parameters, taps);
+       };
+
+     // Ignore messages that are published from this bridge.
+@@ -184,7 +187,8 @@
+   void gz_callback(
+     const GZ_T & gz_msg,
+     std::shared_ptr<rclcpp::Publisher<ROS_T>> ros_pub,
+-    const BridgeHandleGzToRosParameters & gz_to_ros_parameters)
++    const BridgeHandleGzToRosParameters & gz_to_ros_parameters,
++    const k4::BridgeTaps<ROS_T, GZ_T> & taps)
+   {
+     ROS_T ros_msg;
+     convert_gz_to_ros(gz_msg, ros_msg);
+@@ -200,6 +204,7 @@
+         ros_msg.header.frame_id = gz_to_ros_parameters.override_frame_id;
+       }
+     }
++    taps.publishing(ros_msg);
+     ros_pub->publish(ros_msg);
+   }
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -103,7 +103,8 @@
+     gz-msgs::core
+     gz-transport::core
+   PRIVATE
++    "${K4_PROBE_LIBRARY}"
+     yaml-cpp::yaml-cpp
+ )
+
+ ament_target_dependencies(${bridge_lib}
