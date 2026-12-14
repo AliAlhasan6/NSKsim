@@ -79,8 +79,11 @@ Stop for review before any further acquisition. For a separately authorized **no
 ```bash
 export K4_TRACE_DIR="$(realpath experiments/logs/b3test)/traces/${RUN:?set a fresh run name}"
 mkdir "$K4_TRACE_DIR"
-ros2 launch nsk_swarm swarm_sim.launch.py headless:=true 'nav_robots:=[4]' 'truth_odom_robots:=[4]' seed:=0 world_path:="$(realpath worlds/gen/room_74.sdf)" world_name:=room_74
+ros2 launch nsk_swarm swarm_sim.launch.py headless:=true 'nav_robots:=[4]' 'truth_odom_robots:=[4]' seed:=0 world_path:="$(realpath worlds/gen/room_74.sdf)" world_name:=room_74 \
+  --noninteractive --launch-prefix "/bin/bash $(realpath "$D/exec_pose.sh") /opt/ros/jazzy" --launch-prefix-filter '^ros2$'
 ```
+
+For the diagnostic Attempt, append the same three options to the simulator argv only. Keep the runner's separate launch session and PID-directed shutdown. The prefix matches the delayed `ros2 run ros_gz_bridge parameter_bridge` action. It checks the command and K4 topic, then replaces itself with the Jazzy binary, retaining the PID, topic arguments and stdout/stderr pipes. Launch now owns both bridge children and reads their pipes. The pose action can still be labelled `bash-N`. The process snapshot must show the actual bridge executable and the launch leader as parent for both bridges and the server.
 
 After model spawn and before starting the recorder, require all three live checks to pass. Use the actual Gazebo server PID and the two underlying parameter_bridge PIDs, in their PID namespace. Save the output of each check. The verifier compares path, device/inode, SHA-256 and ELF build ID and rejects an additional mapped version of the same library. The system’s co-installed 8.16.0 core or plugin fails this check.
 
@@ -95,3 +98,16 @@ Use the ordinary recorder in another shell with the same run name, `EXPLORER=4 R
 ```bash
 venv/bin/python -B "$D/verify.py" "$K4_TRACE_DIR" --bag "experiments/logs/b3test/$RUN" > "$K4_TRACE_DIR.report.json"
 ```
+
+## Shutdown evidence
+
+Save the PID snapshot before the maps checks, including on a failed gate. Always run the existing teardown in `finally`. Preserve the original failure separately from shutdown results. Keep `sim.log`, the simulator launch session's own `native/launch.log`, `processes.json` (processes and role PID lists), `acquisition.json` (leaders, leader_exit, signals and absolute trace path), and all trace files. After the launch leader exits, audit these in the fresh evidence directory `A`, including for an early stop without a bag.
+
+```bash
+shutdown_rc=0
+python3 -B "$D/shutdown.py" "$A" > "$A/shutdown.json" || shutdown_rc=$?
+venv/bin/python -B "$D/verify.py" "$K4_TRACE_DIR" > "$A/trace-only.report.json"
+test "$shutdown_rc" -eq 0
+```
+
+Check both reports. The audit requires one matching start and exit per direct child, successful statuses and six expected filenames. It reports launch signal requests separately from exit codes. A missing child status stays unknown. The trace verifier checks contents, partials and coverage. A clean shutdown cannot clear an acquisition failure or establish event coverage.
