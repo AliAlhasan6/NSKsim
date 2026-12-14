@@ -9,3 +9,8 @@ add_executable(k4_harness harness.cc)
 target_compile_features(k4_harness PRIVATE cxx_std_17)
 target_link_libraries(k4_harness PRIVATE "${K4_PROBE_LIBRARY}" gz-msgs::core)
 ament_target_dependencies(k4_harness PUBLIC geometry_msgs rosgraph_msgs)
+
+find_package(gz-sim8 8.15.0 EXACT REQUIRED)
+add_executable(k4_discovery discovery.cc)
+target_compile_features(k4_discovery PRIVATE cxx_std_17)
+target_link_libraries(k4_discovery PRIVATE gz-sim8::core)

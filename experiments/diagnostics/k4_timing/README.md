@@ -4,7 +4,7 @@ This opt-in overlay instruments the three source boundaries for the K4 pose and 
 
 ## Build and test offline
 
-The two archive hashes in `build.sh` pin the tagged source releases. The script checks the installed libraries against the earlier inspection, patches extracted sources, builds just the core, pose plugin, bridge and probe into a **fresh** output directory, then fingerprints the four diagnostic objects. Keep the whole directory for review. The load test opens the libraries in a plain Python process and checks its memory maps. Compile time and disk usage include the Gazebo core and the bridge’s generated message factories.
+The two archive hashes in `build.sh` pin the tagged source releases. The script checks the installed libraries against the earlier inspection, patches extracted sources, builds just the core, pose plugin, bridge and probe into a **fresh** output directory, then fingerprints the four diagnostic objects. Keep the whole directory for review. The build load test opens absolute manifest paths with ctypes and checks Python’s memory maps. Run the separate discovery check below to test Gazebo’s choice of library. Compile time and disk usage include the Gazebo core and the bridge’s generated message factories.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -39,7 +39,7 @@ The native harness constructs Gazebo and ROS messages and calls the same compile
 
 B and P each require an exact type pair and matching Gazebo and ROS topics. Source stamps come from the pose header or the clock’s sim field. P reads the outgoing ROS stamp. Compile-time patches add these taps only to the diagnostic builds. The diagnostic runtime binds writers only with `K4_TRACE_DIR` set. Use a fresh directory with a unique run name.
 
-Each writer preallocates 65,536 pose or 262,144 clock slots, plus 4,096 calibration slots. An event contains two 64-bit integers. Its array index is the writer sequence. Independent writer locks serialize concurrent appends. Each writer samples monotonic/realtime/monotonic at setup, at the next event after each second and at shutdown. Only orderly shutdown writes the CSV payload and renames the reserved `.partial` file. A forcibly terminated writer can lose buffered events. The verifier reports missing, multiple and partial writers, sequence errors, capacity loss and calibration loss.
+Each writer preallocates 65,536 pose or 262,144 clock slots, plus 4,096 calibration slots. An event contains two 64-bit integers. Its array index is the writer sequence. Independent writer locks serialize concurrent appends. Each writer samples monotonic/realtime/monotonic at setup, at the next event after each second and at shutdown. Only orderly shutdown writes the CSV payload and renames the reserved `.partial` file. Even an idle writer exports a header, calibration and zero-count footer on normal exit. An empty partial records file reservation only. A forcibly terminated writer can lose buffered events. The verifier reports missing, multiple and partial writers, sequence errors, capacity loss and calibration loss.
 
 Header fields give run, stream, stage and PID. Each event gives sequence, exact sim ns and host monotonic ns. The verifier sorts by sequence, uses clock-emission regressions to count simulation epochs and checks each writer for corresponding regressions. A writer whose epoch history disagrees is withheld. Within an epoch duplicate stamp keys are ambiguous. Clock-only stamps are normal between pose stamps. A crossing with no matching pose observation has a null trace. The per-stamp report gives pose minus clock at E/B/P, each stream’s B−E and P−B, and flags causality violations.
 
@@ -47,25 +47,42 @@ Wall bounds use adjacent calibration brackets and an explicit slew allowance of 
 
 With `--bag`, the verifier calls the registered window, tolerance and `rig_timeliness` functions. It reports incoming and previous-newest stamps, age, adjacent clock samples, arrivals from five wall seconds before through two after, the nearest preceding and following below-gate arrivals within the in-window age p90 and paired timing differences when available. Coverage and uncertain trace membership are visible in the wall bounds. Ordered clock data are a prerequisite for the registered computation. A zero-crossing result reports exposure and maximum observed age. Tracing does not measure callback timing inside collision_monitor.
 
-## Proposed invocation for Work review
+## Offline plugin discovery
 
-The following is a prospective **non-corpus** acquisition. Start all components under the same sourced environment. Use a new run name beginning with `b3test_` so the existing recorder routes its bag to the diagnostic area. In the simulator shell only, after sourcing the project, select the overlay explicitly:
+On Jazzy 8.15.0, SystemLoader searches the home and install plugin directories before the paths from `GZ_SIM_SYSTEM_PLUGIN_PATH` in this configuration. Setting the install prefix to the vendor root selected its PosePublisher even with the overlay first in both environment path lists. Use a fresh private headless prefix with the overlay as its plugin directory, the vendor share tree for resources and the vendor plugins as fallback.
+
+Run this in a fresh simulator shell. Set `CHECK` to a new absolute directory on the Ubuntu SSD. The helper instantiates the generated burger model’s PosePublisher by filename and class alias without starting a server. It checks the resulting mappings against the existing manifest.
 
 ```bash
+set -eo pipefail
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 D=experiments/diagnostics/k4_timing
 B=$(realpath experiments/logs/b3test/room74_k4_timing_b2d77ba/build)
-RUN=b3test_room74_k4_timing_01
-export K4_TRACE_DIR="$(realpath experiments/logs/b3test)/traces/$RUN"
-mkdir -p "$(dirname "$K4_TRACE_DIR")" && mkdir "$K4_TRACE_DIR"
-export GZ_SIM_INSTALL_PREFIX=/opt/ros/jazzy/opt/gz_sim_vendor
+V=/opt/ros/jazzy/opt/gz_sim_vendor
+mkdir "${CHECK:?choose a fresh absolute diagnostic path}"
+cmake -S "$D" -B "$CHECK/harness" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DK4_PROBE_LIBRARY=$B/overlay/libk4_timing.so"
+cmake --build "$CHECK/harness" --target k4_discovery
+bash "$D/prepare_prefix.sh" "$B" "$CHECK/prefix"
+export GZ_SIM_INSTALL_PREFIX="$CHECK/prefix"
 export LD_LIBRARY_PATH="$B/overlay:$LD_LIBRARY_PATH"
-export GZ_SIM_SYSTEM_PLUGIN_PATH="$B/overlay:$GZ_SIM_INSTALL_PREFIX/lib/gz-sim-8/plugins${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
+export GZ_SIM_SYSTEM_PLUGIN_PATH="$B/overlay:$V/lib/gz-sim-8/plugins${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
+timeout 30s python3 -B "$D/test_discovery.py" "$CHECK/harness/k4_discovery" "$B/diagnostic.json"
+```
+
+As a negative control, prefix the last command with `GZ_SIM_INSTALL_PREFIX="$V"`. Expect the sim maps check to reject the vendor plugin. Keep the successful check’s environment for the simulator process tree only.
+
+## Proposed invocation for Work review
+
+Stop for review before any further acquisition. For a separately authorized **non-corpus** run, use a fresh `b3test_` name and the checked environment above. Preserve the failed run and its traces.
+
+```bash
+export K4_TRACE_DIR="$(realpath experiments/logs/b3test)/traces/${RUN:?set a fresh run name}"
+mkdir "$K4_TRACE_DIR"
 ros2 launch nsk_swarm swarm_sim.launch.py headless:=true 'nav_robots:=[4]' 'truth_odom_robots:=[4]' seed:=0 world_path:="$(realpath worlds/gen/room_74.sdf)" world_name:=room_74
 ```
 
-After model spawn, use the actual Gazebo server PID and the two underlying parameter_bridge PIDs, in their PID namespace. Save the output of each check. The verifier compares path, device/inode, SHA-256 and ELF build ID and rejects an additional mapped version of the same library. The system’s co-installed 8.16.0 core or plugin fails this check.
+After model spawn and before starting the recorder, require all three live checks to pass. Use the actual Gazebo server PID and the two underlying parameter_bridge PIDs, in their PID namespace. Save the output of each check. The verifier compares path, device/inode, SHA-256 and ELF build ID and rejects an additional mapped version of the same library. The system’s co-installed 8.16.0 core or plugin fails this check.
 
 ```bash
 python3 -B "$D/objects.py" maps --manifest "$B/diagnostic.json" --role sim --pid "$SIM_PID"
@@ -73,7 +90,7 @@ python3 -B "$D/objects.py" maps --manifest "$B/diagnostic.json" --role bridge --
 python3 -B "$D/objects.py" maps --manifest "$B/diagnostic.json" --role bridge --pid "$CLOCK_BRIDGE_PID"
 ```
 
-Use the ordinary recorder in another shell with the same run name, `EXPLORER=4 RUN=b3test_room74_k4_timing_01 bash experiments/slam/record_run.sh`. Once subscribed, use `ros2 launch nsk_swarm explore.launch.py robot_id:=4 scan_matching:=false free_space_relay:=true`. Match the registered stop schedule and orderly teardown in `experiments/corpus/run_one.py`, retaining both logs, the bag and the separate trace directory. Review RTF and interarrival distributions against both untraced K4 runs. For offline analysis use:
+Use the ordinary recorder in another shell with the same run name, `EXPLORER=4 RUN="$RUN" bash experiments/slam/record_run.sh`. Once subscribed, use `ros2 launch nsk_swarm explore.launch.py robot_id:=4 scan_matching:=false free_space_relay:=true`. Match the registered stop schedule and orderly teardown in `experiments/corpus/run_one.py`, retaining both logs, the bag and the separate trace directory. Review RTF and interarrival distributions against both untraced K4 runs. For offline analysis use:
 
 ```bash
 venv/bin/python -B "$D/verify.py" "$K4_TRACE_DIR" --bag "experiments/logs/b3test/$RUN" > "$K4_TRACE_DIR.report.json"
