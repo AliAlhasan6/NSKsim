@@ -1,0 +1,237 @@
+diff -uNr orig/factory.hpp src/factory.hpp
+--- orig/factory.hpp
++++ src/factory.hpp
+@@ -33,6 +33,7 @@
+
+ #include "factory_interface.hpp"
+ #include "k4_bridge.hh"
++#include "boundary.hh"
+ #include "service.hh"
+
+ template<class T, class = void>
+@@ -156,8 +157,16 @@
+     std::function<void(const GZ_T &)> subCb =
+       [this, pub, gz_to_ros_parameters, taps, id=service::bind_topic(topic_name)](const GZ_T & _msg)
+       {
+-        service::Callback active(id, service::key(_msg, 0));
++        const auto key = service::key(_msg, 0);
++        boundary::Write write('C', &key);
++        if (!write) {
++          auto silent = taps;
++          silent.entry = silent.publish = nullptr;
++          return this->gz_callback(_msg, pub, gz_to_ros_parameters, silent);
++        }
++        service::Callback active(id, key);
+         taps.received(_msg);
++        if (taps.entry) boundary::after_b(key);
+         this->gz_callback(_msg, pub, gz_to_ros_parameters, taps);
+       };
+
+diff -uNr orig/parameter_bridge.cpp src/parameter_bridge.cpp
+--- orig/parameter_bridge.cpp
++++ src/parameter_bridge.cpp
+@@ -22,6 +22,7 @@
+ #include <rclcpp/rclcpp.hpp>
+ #include <ros_gz_bridge/ros_gz_bridge.hpp>
+
++#include "boundary.hh"
+ #include "bridge_handle.hpp"
+
+ //////////////////////////////////////////////////
+@@ -171,6 +172,7 @@
+
+   // ROS 2 spinner
+   rclcpp::spin(bridge_node);
++  boundary::close_and_drain();
+
+   return 0;
+ }
+diff -uNr orig/receiver.cc src/receiver.cc
+--- orig/receiver.cc
++++ src/receiver.cc
+@@ -1,5 +1,6 @@
+ // Linked only into the private probe parameter_bridge. One isolated partition,
+ // one publisher connection, no reconnects. All output is deferred to shutdown.
++#include "boundary.hh"
+ #include "../events.hh"
+ #include <zmq.h>
+ #include <atomic>
+@@ -15,21 +16,27 @@
+   int tid, batch;
+   char kind;
+ };
++// Late frame parsing may outlive the export. Never borrow Trace storage.
++struct Topics {
++  std::string prefix, k4;
++  Topics() {
++    const char *part = getenv("GZ_PARTITION"), *dir = getenv("K4_TRACE_DIR");
++    if (!part || !dir || !*dir)
++      std::abort();
++    prefix = std::string("@/") + part + "@";
++    k4 = prefix + topic;
++    if (getenv("K4_TEST_INJECT")) std::abort();
++  }
++};
++const Topics &topics = *new Topics;
++
+ struct Trace {
+   Event rows[2 * 65536 + 8];
+   std::atomic<unsigned> used{0}, other{0};
+-  std::string prefix, k4, k0;
+-  bool control;
+   std::filesystem::path file;
+   FILE *out;
+   Trace() {
+-    const char *part = getenv("GZ_PARTITION"), *dir = getenv("K4_TRACE_DIR");
+-    if (!part || !dir || !*dir)
+-      std::abort();
+-    prefix = std::string("@/") + part + "@";
+-    k4 = prefix + topic;
+-    k0 = prefix + "/model/robot_0/pose";
+-    control = getenv("K4_TEST_INJECT") != nullptr;
++    const char *dir = getenv("K4_TRACE_DIR");
+     file = std::filesystem::path(dir) / ("receiver-" + std::to_string(getpid()) + ".csv");
+     out = fopen((file.string() + ".partial").c_str(), "wx");
+     if (!out)
+@@ -41,11 +48,6 @@
+     if (i < std::size(rows))
+       rows[i] = {key, lo, hi, tid, batch, stage};
+   }
+-  void hold(char kind, int64_t s, int ms) {
+-    auto lo = now();
+-    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+-    add(kind, s, lo, now());
+-  }
+   ~Trace() {
+     fprintf(out, "stage,stamp_ns,lo_ns,hi_ns,tid,batch\n");
+     const unsigned n = used.load();
+@@ -66,22 +68,21 @@
+ struct Frames {
+   void *owner = nullptr;
+   int part = 0;
+-  bool selected = false, hold = false;
++  bool selected = false;
+   int64_t key = -1;
+   int64_t accept(void *pipe, zmq_msg_t *msg, bool receive) {
+     std::string_view bytes(static_cast<const char *>(zmq_msg_data(msg)), zmq_msg_size(msg));
+     bool more = zmq_msg_more(msg);
+     if (!part) {
+-      if (!more || bytes.substr(0, trace.prefix.size()) != trace.prefix)
++      if (!more || bytes.substr(0, topics.prefix.size()) != topics.prefix)
+         return -1;
+       owner = pipe;
+-      selected = bytes == trace.k4;
+-      hold = receive && trace.control && bytes == trace.k0;
++      selected = bytes == topics.k4;
+     }
+     if (pipe != owner)
+       std::abort();
+     ++part;
+-    if ((selected || hold) && part == 3) {
++    if (selected && part == 3) {
+       Pose pose;
+       if (!pose.ParseFromArray(bytes.data(), bytes.size()) || !pose.has_header())
+         std::abort();
+@@ -89,16 +90,15 @@
+     }
+     if (more)
+       return -1;
+-    if (part != 4 || ((selected || hold) && bytes != "gz.msgs.Pose"))
++    if (part != 4 || (selected && bytes != "gz.msgs.Pose"))
+       std::abort();
+     part = 0;
+     if (selected)
+       return key;
+-    if (receive)
+-      ++trace.other;
+-    // Block the reception thread on the preceding robot 0 message.
+-    if (hold && key == 3000000000LL)
+-      trace.hold('S', key, 165);
++    if (receive) {
++      boundary::Write write('O');
++      if (write) ++trace.other;
++    }
+     return -1;
+   }
+ };
+@@ -128,8 +128,11 @@
+ extern "C" void __wrap__ZN3zmq6pipe_t5flushEv(void *pipe) {
+   if (!batch.size || batch.pipe != pipe)
+     return __real__ZN3zmq6pipe_t5flushEv(pipe);
+-  if (trace.control && batch.keys[0] == 2000000000LL)
+-    trace.hold('A', batch.keys[0], 35);
++  boundary::Write write('R', batch.keys, batch.size);
++  if (!write) {
++    batch.size = 0;
++    return __real__ZN3zmq6pipe_t5flushEv(pipe);
++  }
+   auto lo = now();
+   __real__ZN3zmq6pipe_t5flushEv(pipe);
+   auto hi = now();
+@@ -145,8 +148,10 @@
+   if (rc >= 0) {
+     auto t = now();
+     auto key = read.accept(socket, msg, true);
+-    if (key >= 0)
+-      trace.add('D', key, t, t);
++    if (key >= 0) {
++      boundary::Write write('D', &key);
++      if (write) trace.add('D', key, t, t);
++    }
+   }
+   return rc;
+ }
+diff -uNr orig/service.cc src/service.cc
+--- orig/service.cc
++++ src/service.cc
+@@ -1,4 +1,5 @@
+ // Offline factory instrumentation. No code from the controls in the passive library.
++#include "boundary.hh"
+ #include "service.hh"
+ #include <algorithm>
+ #include <atomic>
+@@ -107,6 +108,9 @@
+     constexpr auto interval = 10ms;
+ #endif
+     while (!stop.load()) {
++      {
++      boundary::Write write('S');
++      if (!write) break;
+       char a[160], b[1024];
+       Sample s{};
+       s.lo = now();
+@@ -123,6 +127,7 @@
+       s.tid = tid;
+       if (n < samples) snapshots[n] = s;
+       ++n;
++      }
+       std::this_thread::sleep_for(interval);
+     }
+     close(state);
+@@ -133,11 +138,15 @@
+     FILE *f = fopen((dir+file).c_str(), "wbx");
+     if (!f || fwrite(data, sizeof(T), size, f) != size || fclose(f)) std::abort();
+   }
+-  ~Trace() {
++  void join() {
+     stop = true;
+-    worker.join();
++    if (worker.joinable()) worker.join();
++  }
++  ~Trace() {
++    join();
+     const auto total = count.load();
+     dump("callbacks.bin", callbacks.get(), std::min(total, spans));
++    boundary::after_callbacks_dump();
+     dump("samples.bin", snapshots.get(), std::min(n, samples));
+     FILE *f = fopen((dir+"footer.partial").c_str(), "wx");
+     if (!f) std::abort();
+@@ -160,6 +169,8 @@
+ }
+ } // namespace
+
++void join_sampler() { trace().join(); }
++
+ int bind_topic(const std::string &name) {
+   auto &t = trace();
+   t.topics.push_back(name);

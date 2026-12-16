@@ -1,0 +1,145 @@
+--- export/run.py
++++ boundary/run.py
+@@ -1,5 +1,6 @@
+ """One private ROS launch, one directly supervised shared bridge. No simulator."""
+ import ctypes
++import hashlib
+ import json
+ import os
+ from pathlib import Path
+@@ -18,27 +19,26 @@
+     raise RuntimeError("assertions required")
+ resource.setrlimit(resource.RLIMIT_CORE, (0,0))
+ now = time.monotonic_ns
+-j = Path(__file__).resolve().parents[1]
++j = Path("experiments/diagnostics/k4_timing/receiver/bridge").resolve()
+ diag = j.parents[1]
+ sys.path.insert(0,str(diag))
+ import objects
+-from invocation import launch_flags
++
+
+ logs = Path("experiments/logs/b3test").resolve()
+ old = logs/"b3test_room74_k4_timing_03_evidence"
+-build = logs/"room74_k4_bridge_b8ce6ef/build"
+-passive = logs/"room74_k4_service_d36f0be/sparse/passive"
+-install = build/"probe"
++base = Path(sys.argv[1]).resolve()
++mode = sys.argv[2]
++assert mode in ("active","passive","flight","interrupt","during")
++variant = "passive" if mode == "passive" else "witness"
++passive = base/"build"
++install = passive/variant
+ exe = install/"lib/ros_gz_bridge/parameter_bridge"
+ gate = json.loads((old/"receiver-gate.json").read_text())
+ manifest = json.loads((passive/"diagnostic.json").read_text())
++gate["objects"]["parameter_bridge"] = manifest[variant]
+ topics = gate["topics"]
+-assert len(set(topics)) == len(topics) == 26 and str(exe)==gate["objects"]["parameter_bridge"]["path"]
+-assert manifest["bridge"]["sha256"] == "97fce10fccd477e7c62e1a5afa5e356efaf27e225ce4df749b19743a12f9eaa0"
+-base = Path(sys.argv[1]).resolve()
+-mode = sys.argv[2]
+-blocks, tick_us = {"prefix":(12,10500), "early":(0,10500), "short":(120,10500),
+-                   "full":(27829,10500), "interrupt":(27829,1500)}[mode]
++assert len(set(topics)) == len(topics) == 26 and str(exe)==manifest[variant]["path"]
+ folder = base/mode
+ assert shutil.disk_usage(base).free > 11000000000
+ folder.mkdir()
+@@ -108,7 +108,7 @@
+         assert wd>0
+         watches[wd]=folder_
+     events = []
+-    stopped = False
++    stopped = mode=="interrupt"
+     result.update(pre_stop_tasks=tasks(pid),sigint=now())
+     leader.send_signal(signal.SIGINT)
+     start = time.monotonic()
+@@ -124,11 +124,6 @@
+                     pos += 16+size
+                     assert wd in watches and not mask&0x4000
+                     path = watches[wd]/name
+-                    if mode=="interrupt" and not stopped and name=="callbacks.bin" and mask&0x100:
+-                        assert (Path(f"/proc/{pid}/exe")).resolve()==exe
+-                        os.kill(pid,signal.SIGSTOP)
+-                        result["stop_sent"] = now()
+-                        stopped = True
+                     if mask&0x2 and any(e["name"]==name and e["mask"]==mask for e in events):
+                         continue
+                     try:
+@@ -138,6 +133,14 @@
+                     events.append(dict(seen=seen,name=name,mask=mask,size=length,tasks=tasks(pid)))
+             elif leader.poll() is not None:
+                 break
++            if mode=="during" and not (folder/"snapshot.json").exists():
++                if " F - 0" in (folder/"journal").read_text():
++                    paths = [trace/f"pose-{k}-{pid}.csv" for k in "BP"] + [service/"callbacks.bin"]
++                    hashes = {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
++                    save("snapshot.json",dict(hashes=hashes,at=now()))
++            if variant=="witness" and not (folder/"ack").exists():
++                if " x C 9999999999" in (folder/"journal").read_text():
++                    (folder/"ack").touch()
+             if stopped and "frozen" not in result:
+                 proc = Path(f"/proc/{pid}")
+                 state = (proc/"stat").read_text().rsplit(")",1)[1].split()[0]
+@@ -173,14 +176,11 @@
+              LD_DEBUG_OUTPUT=str(folder/"bindings"),
+              LD_LIBRARY_PATH=str(passive)+":"+json.loads((old/"loader-env.json").read_text())["LD_LIBRARY_PATH"])
+ cmd = ["ros2","launch",str(j/"bridge.launch.py"),"--noninteractive"]
+-if mode == "prefix":
+-    # The original launcher passes this via the simulator role's environment.
+-    env["K4_TRACE_DIR"] = child["K4_TRACE_DIR"]
+-    cmd = ["ros2","launch",str(j/"export/prefix.launch.py"),"--noninteractive",
+-           *launch_flags(child, diag/"exec_pose.sh", install)]
+-pubcmd = [str(base/"publish"),str(folder/"emissions.csv"),str(blocks),str(tick_us)]
++pubcmd = [str(passive/"publish"),str(folder),mode]
++if mode in ("interrupt","during"):
++    (folder/mode).touch()
+ save("spec.json",dict(install=str(install),prefix=str(diag/"exec_pose.sh"),topics=topics,child=child,
+-     env=settings,leader=cmd,publisher=pubcmd,mode=mode,blocks=blocks,tick_us=tick_us))
++     env=settings,leader=cmd,publisher=pubcmd,mode=mode,window=64))
+ log = folder/"launch.log"
+ result = dict(start=now(),disk=[])
+ with log.open("xb") as f:
+@@ -201,25 +201,27 @@
+     identify(pid,leader)
+     result.update(leader=leader.pid,bridge=pid)
+     print(mode,leader.pid,pid,"ready",time.ctime(),flush=True)
+-    if blocks:
+-        with (folder/"publish.log").open("xb") as f:
+-            pub = sp.Popen(pubcmd,env=env,stdout=f,stderr=sp.STDOUT,start_new_session=True)
+-        result["publisher"]=dict(pid=pub.pid,exe=objects.identity(base/"publish"),start=now())
+-        deadline = time.monotonic()+blocks*5*tick_us/1e6+25
+-        while pub.poll() is None:
+-            free = shutil.disk_usage(base).free
+-            result["disk"].append([now(),free])
+-            assert free>10500000000 and leader.poll() is None and time.monotonic()<deadline
+-            try:
+-                pub.wait(timeout=5)
+-            except sp.TimeoutExpired:
+-                continue
+-        result["publisher"].update(code=pub.returncode,end=now())
+-        assert pub.returncode==0
++    with (folder/"publish.log").open("xb") as f:
++        pub = sp.Popen(pubcmd,env=env,stdout=f,stderr=sp.STDOUT,start_new_session=True)
++    result["publisher"]=dict(pid=pub.pid,exe=objects.identity(passive/"publish"),start=now())
++    deadline = time.monotonic()+15
++    ready = folder/("journal" if mode=="flight" else "emissions.csv")
++    while True:
++        free = shutil.disk_usage(base).free
++        assert free>10500000000 and leader.poll() is None and pub.poll() is None
++        assert time.monotonic()<deadline
++        if ready.exists():
++            data = ready.read_text()
++            if (" H C 8888888888" in data if mode=="flight" else data.count("\n")>=80):
++                result["trigger"]=now()
++                result["disk"].append([now(),free])
++                break
++        time.sleep(.001)
+     assert leader.poll() is None
+     status = Path(f"/proc/{pid}/status").read_text()
+     result["peak_kib_before_shutdown"]=int(re.search(r"VmHWM:\s+(\d+)",status)[1])
+     shutdown(leader,pid)
++    result["publisher"].update(code=pub.wait(timeout=5),end=now())
+     print(mode,"launch",leader.returncode,"child",(folder/"exit.json").read_text(),flush=True)
+ finally:
+     if pub:
