@@ -1,5 +1,6 @@
 """Isolated ordinary-file and synthetic admission exercises. No host provider."""
 from dataclasses import asdict, replace
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -609,6 +610,266 @@ for name in ('.batch.lock', '.runner.lock'):
         self.assertEqual([k for k, op, ok in record.release if op == "close" and ok],
                          record.acquired[::-1])
         self.s.lockable()
+
+
+class OwnershipCorrections(unittest.TestCase):
+    def assert_busy(self, path):
+        with path.open("r+") as probe, self.assertRaises(BlockingIOError):
+            fcntl.flock(probe, EXCLUSIVE)
+
+    def test_same_inode_independent_open(self):
+        for index, key in enumerate(reversed(LOCKS)):
+            with self.subTest(key=key):
+                s = Scenario(self)
+                h = s.reserve()
+                fd = h.handoff[index]
+                path = (s.runner, s.batch)[index]
+                with path.open("r+") as other:
+                    os.dup2(other.fileno(), fd, inheritable=False)
+                    try:
+                        # The private original still owns the flock.
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(other, EXCLUSIVE)
+                        result = h.revalidate()
+                        self.assertIs(result, h.release())
+                        self.assertEqual(result.primary.check, key)
+                        self.assertIn((key, "foreign", False), result.release)
+                        self.assertTrue(os.path.samefile(fd, path))
+                        s.lockable()
+                    finally:
+                        os.close(fd)
+
+    def test_foreign_exclusive_survives(self):
+        for index, key in enumerate(reversed(LOCKS)):
+            for same in (True, False):
+                with self.subTest(key=key, same=same):
+                    s = Scenario(self)
+                    h = s.reserve()
+                    fd = h.handoff[index]
+                    path = (s.runner, s.batch)[index] if same else s.root / "other"
+                    with path.open("r+" if same else "x+") as other:
+                        if same:
+                            # Explicitly lose the original lock before substitution.
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.dup2(other.fileno(), fd, inheritable=False)
+                        try:
+                            fcntl.flock(other, EXCLUSIVE)
+                            self.assert_busy(path)
+                            result = h.revalidate()
+                            self.assertIs(result, h.release())
+                            self.assertIn((key, "foreign", False), result.release)
+                            self.assertTrue(os.path.samefile(fd, path))
+                            self.assert_busy(path)
+                        finally:
+                            os.close(fd)
+                    s.lockable()
+
+    def test_duplicate_and_loss(self):
+        for index, key in enumerate(reversed(LOCKS)):
+            with self.subTest(key=key):
+                s = Scenario(self)
+                h = s.reserve()
+                fd = h.handoff[index]
+                authority = h._lease._owners[key]
+                self.assertNotEqual(fd, authority)
+                self.assertFalse(os.get_inheritable(authority))
+                self.assertFalse(os.get_inheritable(fd))
+                self.assertIs(h.revalidate(), h)
+                os.close(fd)
+                self.assert_busy((s.runner, s.batch)[index])
+                result = h.revalidate()
+                self.assertIn((key, "missing", False), result.release)
+                self.assertIn((key, "unlock", True), result.release)
+                s.lockable()
+
+    def test_no_identity_primitive(self):
+        for error in (OSError(errno.EINVAL, "unsupported"), AttributeError("F_OFD_GETLK")):
+            s = Scenario(self)
+            with patch.object(fcntl, "fcntl", side_effect=error):
+                result = s.reserve()
+            self.assertEqual(result.primary.phase, LOCKS[0])
+            self.assertEqual(result.locks, [])
+            self.assertFalse(s.marker.exists())
+            s.lockable()
+
+    def test_inconclusive_query_leaves_replacement_untouched(self):
+        s = Scenario(self)
+        h = s.reserve()
+        fd = h.handoff[0]
+        with s.runner.open("r+") as other:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.dup2(other.fileno(), fd, inheritable=False)
+            try:
+                fcntl.flock(other, EXCLUSIVE)
+                query = fcntl.fcntl
+
+                def uncertain(n, cmd, arg):
+                    if n == fd:
+                        raise OSError(errno.EBADF, "query unavailable")
+                    return query(n, cmd, arg)
+
+                with patch.object(fcntl, "fcntl", side_effect=uncertain):
+                    record = h.revalidate()
+                self.assertIn(LOCKS[1], record.pending_release)
+                self.assert_busy(s.runner)
+                self.assertIs(h.release(), record)
+                self.assertFalse(record.pending_release)
+                self.assertIn((LOCKS[1], "foreign", False), record.release)
+                self.assertTrue(os.path.samefile(fd, other.fileno()))
+                self.assert_busy(s.runner)
+            finally:
+                os.close(fd)
+        s.lockable()
+
+    def interrupt_identity(self, h, target, count):
+        original = os.fstat
+        calls = []
+
+        def interrupt(fd):
+            if fd == target and (MARKER, "close", True) in h.record.release:
+                calls.append(fd)
+                if len(calls) <= count:
+                    raise InterruptedError("release verification")
+            return original(fd)
+
+        with patch.object(os, "fstat", side_effect=interrupt):
+            result = h.release()
+        self.assertEqual(len(calls), 2)
+        return result
+
+    def test_interrupted_once(self):
+        for index, key in enumerate(reversed(LOCKS)):
+            for private in (True, False):
+                with self.subTest(key=key, private=private):
+                    s = Scenario(self)
+                    h = s.reserve()
+                    fd = h._lease._owners[key] if private else h.handoff[index]
+                    label = "private " + key if private else key
+                    record = self.interrupt_identity(h, fd, 1)
+                    self.assertEqual(record.primary.check, "identity " + label)
+                    self.assertIn("InterruptedError", record.primary.error)
+                    self.assertIn((label, "identity", False), record.release)
+                    self.assertIn((label, "recovered", True), record.release)
+                    self.assertFalse(record.pending_release)
+                    self.assertEqual([k for k, op, ok in record.release if op == "unlock" and ok],
+                                     list(reversed(LOCKS)))
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+                    history = list(record.release)
+                    self.assertEqual(h.release().release, history)
+                    s.lockable()
+
+    def test_persistent_interruption(self):
+        for index, key in enumerate(reversed(LOCKS)):
+            for private in (True, False):
+                with self.subTest(key=key, private=private):
+                    s = Scenario(self)
+                    h = s.reserve()
+                    fd = h._lease._owners[key] if private else h.handoff[index]
+                    record = self.interrupt_identity(h, fd, 10)
+                    first = record.primary
+                    self.assertEqual(set(record.pending_release), {key})
+                    self.assertEqual(len(record.secondary), 1)
+                    self.assertTrue(os.path.samefile(fd, (s.runner, s.batch)[index]))
+                    self.assertEqual(s.reserve().primary.check, "fixture")
+                    with (s.batch, s.runner)[index].open("r+") as probe:
+                        fcntl.flock(probe, EXCLUSIVE)
+                    if private:
+                        self.assert_busy((s.runner, s.batch)[index])
+                    else:
+                        s.lockable()
+                    self.assertIs(s.fixture.release(), record)
+                    self.assertFalse(record.pending_release)
+                    self.assertIs(record.primary, first)
+                    self.assertEqual(record.release.count((key, "unlock", True)), 1)
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+                    s.lockable()
+
+    def test_recovery_with_secondary_failure(self):
+        s = Scenario(self)
+        h = s.reserve()
+        s.paths["report"].touch()
+        runner, batch = h.handoff
+        close = os.close
+        attempts = []
+
+        def ambiguous(fd):
+            close(fd)
+            if fd == batch:
+                attempts.append(fd)
+                raise InterruptedError("ambiguous close")
+
+        with patch.object(os, "close", side_effect=ambiguous):
+            result = self.interrupt_identity(h, runner, 1)
+            h.release()
+        self.assertEqual(result.primary.check, "report")
+        self.assertEqual([f.check for f in result.secondary],
+                         ["identity .runner.lock", "close .batch.lock"])
+        self.assertEqual(attempts, [batch])
+        self.assertIn((LOCKS[0], "close", False), result.release)
+        s.lockable()
+
+    def reject_early(self, s):
+        s.modify = lambda phase, f: replace(f, single_mount=False)
+        with patch.object(os, "stat") as stat, patch.object(os, "open") as opened:
+            result = s.reserve()
+            stat.assert_not_called()
+            opened.assert_not_called()
+        self.assertEqual(result.primary.check, "mount")
+        self.assertEqual(result.marker_check, "unexamined")
+        return result.marker
+
+    def test_prior_durable_marker(self):
+        s = Scenario(self)
+        self.assertEqual(s.reserve().release().marker_check, "verified")
+        before = s.marker.read_bytes()
+        self.assertEqual(self.reject_early(s), "durable")
+        self.assertEqual(s.marker.read_bytes(), before)
+        s.modify = lambda phase, f: f
+        again = s.reserve()
+        self.assertEqual((again.marker, again.marker_check), ("durable", "occupied"))
+        self.assertIsNotNone(again.primary)
+
+    def test_unexamined_and_absent(self):
+        s = Scenario(self)
+        self.assertEqual(self.reject_early(s), "unknown")
+        s.modify = lambda phase, f: f
+        with s.batch.open("r+") as lock:
+            fcntl.flock(lock, EXCLUSIVE)
+            result = s.reserve()
+        self.assertEqual((result.marker, result.marker_check), ("unspent", "absent"))
+        self.assertEqual(self.reject_early(s), "unknown")
+
+    def test_prior_partial_and_occupied(self):
+        s = Scenario(self)
+        with patch.object(os, "fsync", side_effect=OSError("interrupted")):
+            result = s.reserve()
+        self.assertEqual(result.marker, "created")
+        self.assertEqual(self.reject_early(s), "created")
+        self.assertEqual(s.marker.read_bytes(), b"")
+        s = Scenario(self)
+        s.marker.write_bytes(b"occupied")
+        self.assertEqual(s.reserve().marker, "occupied")
+        self.assertEqual(self.reject_early(s), "occupied")
+        self.assertEqual(s.marker.read_bytes(), b"occupied")
+
+    def test_ambiguous_open(self):
+        s = Scenario(self)
+        original = os.open
+
+        def uncertain(name, *args, **kwargs):
+            if name == MARKER:
+                raise OSError("uncertain creation")
+            return original(name, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=uncertain):
+            result = s.reserve()
+        self.assertEqual((result.marker, result.marker_check), ("uncertain", "absent"))
+        self.assertEqual(self.reject_early(s), "uncertain")
+        s.modify = lambda phase, f: f
+        self.assertIsNotNone(s.reserve().primary)
+        self.assertFalse(s.marker.exists())
 
 
 if __name__ == "__main__":

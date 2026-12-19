@@ -45,7 +45,9 @@ class Record:
     secondary: list = field(default_factory=list)
     acquired: list = field(default_factory=list)
     locks: list = field(default_factory=list)
-    marker: str = "unspent"
+    marker: str = "unknown"
+    marker_check: str = "unexamined"
+    pending_release: dict = field(default_factory=dict)
     paths: list = field(default_factory=list)
     continuity: str = "unchecked"
     release: list = field(default_factory=list)
@@ -136,15 +138,19 @@ class SyntheticFixture:
 
     def __exit__(self, *_):
         self._closed = True
-        if self._active:
-            self._active.release()
+        self.release()
+        require(self._active is None, "unresolved fixture descriptors")
         self._arena.cleanup()
+
+    def release(self):
+        """Also allow pending cleanup after reserve returned a failure."""
+        if self._active:
+            return self._active.release()
 
     def reserve(self, findings, checkpoint=lambda phase: None):
         """Return a retained simulation or a released failure record."""
         if self._closed or self._active:
-            marker = self._active.record.marker if self._active else "unknown"
-            record = Record(phases=["initial"], marker=marker)
+            record = Record(phases=["initial"], marker=self._arena.marker)
             record.fail("fixture", ValueError("closed or already active"))
             return record
         session = _Reservation(self, findings, checkpoint)
@@ -154,7 +160,7 @@ class SyntheticFixture:
 
 class _Reservation:
     def __init__(self, fixture, findings, checkpoint):
-        self.record = Record()
+        self.record = Record(marker=fixture._arena.marker)
         self._fixture = fixture
         self._lease = _Lease(fixture._arena, self.record)
         self._expected = deepcopy(fixture._expected)
@@ -267,7 +273,8 @@ class _Reservation:
             except BaseException as exc:
                 self.record.continuity = "unknown"
                 self.record.fail("final audit", exc)
-            finally:
-                self._lease.release(self.record.fail)
+        if self._fixture._active is self:
+            self._lease.release()
+            if not self._lease.fds:
                 self._fixture._active = None
         return self.record
