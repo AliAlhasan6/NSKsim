@@ -59,7 +59,8 @@ launch_eligible false and execution NOT_STARTED.
    and binding, durable state and the verified marker descriptor and name.
    Validate and freeze the offline observations before the first write.
    This allows reporting previously observed failures even on the first
-   write error. Malformed input stops before the transition.
+   write error. W4a.1 below defines when a valid prefix can survive a
+   later malformed observation.
 2. Enter evidence custody once. Only E changes from empty to an exact set
    of individually retained files. Recheck the set, anchored names, inode,
    device, owner, group, link count, mode, change time, size and digest.
@@ -135,16 +136,92 @@ substitute an acquisition record or certify supplied waits as native facts.
 
 ## Outstanding integration decisions
 
-Work must review the synthetic file names, snapshot and size bounds,
-actual persistence cadence, independent digest custody and handling of
-incomplete evidence. W4b would need separately approved producer transitions,
-real W1 sampling and persistence through faults, verification of native
-waits and parentage, recorder normalization, receiver isolation and final
-shutdown, trace, bag and window checks. Live admission, signal handling,
-storage monitoring and authenticated operation authority remain outside
-W4a. No next stage is authorized here.
+The file names and bounds above are approved for synthetic fixtures only.
+Work retains decisions on production limits, persistence cadence, independent
+digest custody and handling of incomplete evidence. W4b would need separate
+approval for producer transitions, real W1 sampling and persistence through
+faults, verification of native waits and parentage, recorder normalization,
+receiver isolation and final shutdown, trace, bag and window checks.
+Live admission, signal handling, storage monitoring and authenticated
+operation authority remain outside W4a. No next stage is authorized here.
 
-## Verification from the repository root
+## W4a.1 · Writer consistency and prior failures
+
+On main at `e4577f0d6a95be5684207a6c33585dc568bead2b`, fresh fixtures
+reproduced five false completions. Changing the ZeroMQ provider, shrinking
+the binding log to zero, changing its inode, sharing simulator pipes with
+the pose writer or retaining only its executable path all returned
+`complete=True`, empty issues and persistence lists and verified state
+`recorded`. A separate continuity failure followed by a mismatched native
+birth returned only `unbound native wait`, with no issues or saved members.
+
+### Consistency of supplied observations
+
+Persistence and independent verification both run the pure W1 translation.
+The tests also change the saved members in memory, recompute each member
+hash and the detached final digest, and require rejection in all five cases.
+
+* Check published executable and mapped families, paths, SHA-256, build IDs,
+  device and inode, size and change time. Require common-object agreement,
+  distinct bridge variants, consistent argv, environment key and thread
+  inventories, and the reported pose receiver descriptor and identity.
+* Check both output links and sorted, nonempty launch peer lists. Each
+  peer identifies one link. Successful identification needs six distinct
+  pipes. W1 can publish the offending role just before reporting a shared
+  pipe. Preserve that explicit identification failure as incomplete.
+* Compare each binding with the published transport and pose executable.
+  Require ordered sample indices, unchanged earlier history, one file
+  identity, nondecreasing size, changed stamps, sorted unique symbols
+  including W1's required set, no lost symbols and exact agreement with
+  the last observation. A failed pose thread check can leave a binding
+  before W1 publishes the pose role. Only check relationships for which
+  W1 supplied the observations. Discovery alone supplies no child births.
+
+These are internal checks on synthetic reports. They cannot establish
+which files, processes, pipe endpoints, bindings or waits existed on a
+host. No supplied object path is opened or resolved.
+
+### Valid prefixes and failure reporting
+
+The retained reservation, verified external consumption, bounded tuple,
+synthetic source, run and operation binding remain mandatory. Check the
+source of every generation, even after an invalid one. A foreign or
+unbound request, or an invalid first generation, starts no writes.
+An already validated W1 failure remains visible in memory if the teardown
+cannot establish its operation binding. Unrecognized top-level fields
+also fail the source checks before persistence.
+
+With those checks satisfied, a malformed later generation or teardown
+leaves only `launch-spent` and the contiguous validated writer prefix,
+subject to the same storage, custody, sync and readback checks. Stop at
+the first invalid generation. Publish no projection, teardown, final
+index or detached digest for this prefix. Verification rejects it and
+the external spend still prevents replay. A well-formed record of a
+failed observation can instead verify as `incomplete`.
+
+`Outcome.issues` retains validated W1 failures and independently observed
+acquisition, teardown and exit failures. `Outcome.persistence` records
+the validation stage and any subsequent storage or write fault in order.
+The reservation retains independent release faults. With the mismatched
+birth, both writer generations survive, `W1 writer identity` remains in
+issues and the teardown stage reports `unbound native wait`. There is no
+native status inferred from the leader. A fault during prefix persistence
+can still leave an unacknowledged file. Only acknowledged hashes appear
+in `Outcome.durable`.
+
+### W4a.1 verification
+
+Using the commands below, **487 passed, 0 failed, 0 errored, 0 skipped,
+5 unavailable**. The 56 evidence tests include 20 additions. The remaining
+cases were 61 reservation, 79 admission, 57 W1, 26 W2, seven trace,
+36 comparison, 71 candidate, 36 calibration, 42 observer and 16 restricted
+supervisor stand-ins. The five sandbox-limited IPC cases remained unavailable.
+The three ROS graph cases are outside scope. All 1,501 historical entries
+and both registered manifest digests matched read-only. The comparison
+verifier checked all 16 windows. No live or production behavior was tested.
+Stop here for independent ChatGPT Work review.
+
+## Original W4a verification and reusable commands from the repository root
 
 All 467 exercised cases passed with zero failures, errors or skips.
 These comprised 36 W4a, 61 reservation, 79 admission including two

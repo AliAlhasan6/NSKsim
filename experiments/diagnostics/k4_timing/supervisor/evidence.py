@@ -7,7 +7,8 @@ from .candidate_space import natural
 from .reservation_fs import CREATE, DESTINATIONS, LOCKS, RUN, require
 from .review_plan import canonical
 from .static_inputs import decode, sha
-from .writer_evidence import MAX_SNAPSHOTS, findings, translate
+from .writer_evidence import (MAX_SNAPSHOTS, check_source, check_teardown_source,
+                              collect_teardown, translate, writer_issues)
 
 SCHEMA = "nsk.k4.evidence.synthetic.v1"
 SPENT = "launch-spent"
@@ -71,7 +72,10 @@ def verify(files, marker, digest):
         expected = dict(projection, schema=SCHEMA, launch_sha256=ref)
         require(files[PROCESSES] == canonical(expected), "process translation")
         hashes[PROCESSES] = sha(files[PROCESSES])
-    issues = findings(previous, member(TEARDOWN), launch["consumption"]["operation"])
+    issues = writer_issues(previous)
+    teardown = member(TEARDOWN)
+    check_teardown_source(teardown, launch["consumption"]["operation"])
+    collect_teardown(previous, teardown, issues)
     summary = _summary(ref, hashes, issues)
     require(files.keys() == hashes.keys() | {FINAL} and files[FINAL] == canonical(summary),
             "inconsistent final evidence")
@@ -167,24 +171,45 @@ def persist(handle, snapshots, teardown, free):
         require(type(snapshots) is tuple and len(snapshots) <= MAX_SNAPSHOTS, "snapshot bound")
         marker = lease.payload
         launch = _reference(marker)
-        # Freeze the supplied offline observations before any persistence
-        # fault can mask the original writer, acquisition or teardown failure.
+        # Validate a contiguous prefix. Check provenance even beyond the first
+        # bad generation, before allowing any transition to evidence custody.
         updates = {}
         previous = projection = None
         for name, observed in zip(WRITERS, snapshots):
             stage = name
-            snapshot = decode(canonical(observed))
-            projection = translate(snapshot, launch["consumption"]["binding"], previous)
+            check_source(observed)
+            if result.persistence:
+                continue
+            try:
+                snapshot = decode(canonical(observed))
+                projection = translate(snapshot, launch["consumption"]["binding"], previous)
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+                result.persistence.append((stage, type(exc).__name__, str(exc)))
+                continue
             previous = snapshot
             updates[name] = snapshot
+            result.issues.extend(writer_issues(snapshot))
+
+        # Operation binding is mandatory even for a prefix. Collect independent
+        # errors before freezing the teardown or attempting the first write.
         stage = TEARDOWN
-        observed = decode(canonical(teardown))
-        result.issues = findings(previous, observed, handle._operation)
+        check_teardown_source(teardown, handle._operation)
+        try:
+            collect_teardown(previous, teardown, result.issues)
+            observed = decode(canonical(teardown))
+        except (ValueError, TypeError, RecursionError) as exc:
+            result.persistence.append((stage, type(exc).__name__, str(exc)))
+        if result.persistence and not updates:
+            return result
         lease.evidence = files = _Files()
         save(SPENT, launch, "prelaunch")
         ref = result.durable[SPENT]
         for name, snapshot in updates.items():
             save(name, _member(ref, name, snapshot), "active")
+        if result.persistence:
+            stage = "prefix"
+            require(handle.revalidate() is handle, "prefix reservation continuity")
+            return result
         if projection and (projection["roles"] or projection["processes"]):
             save(PROCESSES, dict(projection, schema=SCHEMA, launch_sha256=ref), "teardown")
         save(TEARDOWN, _member(ref, TEARDOWN, observed), "teardown")

@@ -44,6 +44,16 @@ def observations(case, fault=None):
         with case.assertRaises(ValueError):
             audit.identify()
         return (audit.evidence,)
+    if fault in ("thread", "pipe"):
+        if fault == "thread":
+            (tree.pose / "task/14/comm").write_text("worker\n")
+        else:
+            output = tree.pose / "fd/2"
+            output.unlink()
+            output.symlink_to(os.readlink(tree.process(w1.PIDS[w1.SIM]) / "fd/1"))
+        with case.assertRaises(ValueError):
+            audit.identify()
+        return (audit.evidence,)
     audit.identify()
     first = audit.evidence
     if fault == "continuity":
@@ -51,8 +61,40 @@ def observations(case, fault=None):
         with case.assertRaises(ValueError):
             audit.continuity()
     else:
+        if fault == "growth":
+            line = tree.log.read_text().splitlines()[0]
+            with tree.log.open("a") as stream:
+                stream.write(line.replace("zmq_ctx_new", "zmq_close") + "\n")
         audit.continuity()
     return first, audit.evidence
+
+
+def append_binding(snapshot):
+    b = deepcopy(snapshot["bindings"])
+    snapshot["binding_history"].append(dict(sample=1, observation=b))
+    snapshot["bindings"] = b
+    return b
+
+
+def contradict(snapshots, fault):
+    if fault in ("pipes", "objects"):
+        for snapshot in snapshots:
+            roles = snapshot["roles"]
+            pose = roles[w1.POSE]
+            if fault == "pipes":
+                pose["pipes"] = deepcopy(roles[w1.SIM]["pipes"])
+            else:
+                pose["objects"] = {"exe": {"path": pose["exe"]}}
+    else:
+        b = append_binding(snapshots[-1])
+        if fault == "provider":
+            b["provider"] = "/wrong/provider"
+        elif fault == "truncation":
+            b["stat"]["size"] = 0
+        elif fault == "inode":
+            b["stat"]["file_id"][-1] += 1
+        else:
+            raise AssertionError(fault)
 
 
 class Evidence(unittest.TestCase):
@@ -73,6 +115,130 @@ class Evidence(unittest.TestCase):
 
     def verify(self, outcome):
         return e.verify(self.files(), self.s.marker.read_bytes(), outcome.digest)
+
+    def assert_prefix(self, result, length=None):
+        self.assertFalse(result.complete)
+        self.assertIsNone(result.digest)
+        self.assertTrue(result.persistence)
+        files = self.files()
+        self.assertEqual(set(files), {e.SPENT, *e.WRITERS[:length]} if length is not None else set())
+        self.assertEqual(result.durable, {name: e.sha(raw) for name, raw in files.items()})
+        for name, snapshot in zip(e.WRITERS[:length or 0], self.snapshots):
+            self.assertEqual(e.decode(files[name])["data"], snapshot)
+        marker = self.s.marker.read_bytes()
+        with self.assertRaises(ValueError):
+            e.verify(files, marker, result.digest)
+        self.s.lockable()
+        self.assertIsNotNone(self.s.reserve().primary)
+        self.assertEqual(self.s.marker.read_bytes(), marker)
+        self.assertEqual(self.files(), files)
+
+    def test_changed_provider(self):
+        contradict(self.snapshots, "provider")
+        self.assert_prefix(self.persist(), 1)
+
+    def test_truncated_binding(self):
+        contradict(self.snapshots, "truncation")
+        self.assert_prefix(self.persist(), 1)
+
+    def test_replaced_binding(self):
+        contradict(self.snapshots, "inode")
+        self.assert_prefix(self.persist(), 1)
+
+    def test_shared_outputs(self):
+        contradict(self.snapshots, "pipes")
+        self.assert_prefix(self.persist())
+
+    def test_missing_object_identities(self):
+        contradict(self.snapshots, "objects")
+        self.assert_prefix(self.persist())
+
+    def test_resealed_writer_contradictions(self):
+        self.assertTrue(self.persist().complete)
+        for fault in ("provider", "truncation", "inode", "pipes", "objects"):
+            with self.subTest(fault=fault):
+                files = self.files()
+                final = e.decode(files[e.FINAL])
+                members = {n: e.decode(files[n]) for n in e.WRITERS[:2]}
+                contradict([m["data"] for m in members.values()], fault)
+                for name, member in members.items():
+                    files[name] = e.canonical(member)
+                    final["data"]["members"][name] = e.sha(files[name])
+                files[e.FINAL] = e.canonical(final)
+                with self.assertRaisesRegex(ValueError, "W1"):
+                    e.verify(files, self.s.marker.read_bytes(), e.sha(files[e.FINAL]))
+
+    def test_binding_growth(self):
+        self.snapshots = observations(self, "growth")
+        self.assertIn("zmq_close", self.snapshots[-1]["bindings"]["symbols"])
+        self.assertEqual(self.verify(self.persist())["state"], "recorded")
+
+    def test_invalid_binding_transitions(self):
+        for fault in ("provider", "transport", "shrink", "unchanged", "missing", "lost",
+                      "stamp", "conflict"):
+            with self.subTest(fault=fault):
+                last = deepcopy(self.snapshots[-1])
+                b = append_binding(last)
+                b["stat"]["size"] += 1
+                if fault in ("provider", "transport"):
+                    b[fault] += ".other"
+                elif fault == "shrink":
+                    b["stat"]["size"] -= 2
+                elif fault == "unchanged":
+                    b["stat"]["size"] -= 1
+                    b["symbols"].insert(0, "zmq_close")
+                elif fault == "missing":
+                    b["symbols"].pop()
+                elif fault == "lost":
+                    last["binding_history"][0]["observation"]["symbols"].insert(0, "zmq_close")
+                elif fault == "stamp":
+                    b["stat"]["file_id"][0] = False
+                else:
+                    last["bindings"] = deepcopy(self.snapshots[0]["bindings"])
+                with self.assertRaisesRegex(ValueError, "binding"):
+                    e.translate(last, vars(self.s.binding))
+
+    def test_invalid_role_details(self):
+        for fault in ("sha256", "build_id", "size", "common", "family", "variant",
+                      "link", "peers", "duplicate", "shared peer", "receiver", "argv"):
+            with self.subTest(fault=fault):
+                last = deepcopy(self.snapshots[-1])
+                roles = last["roles"]
+                pose = roles[w1.POSE]
+                objects = pose["objects"]
+                pipes = pose["pipes"]
+                if fault in ("sha256", "build_id", "size"):
+                    objects["exe"][fault] = True if fault == "size" else "BAD"
+                elif fault == "common":
+                    objects["probe"]["ctime_ns"] += 1
+                elif fault == "family":
+                    objects["libzmq"]["path"] += "/wrong.so"
+                elif fault == "variant":
+                    objects["bridge"]["sha256"] = roles[w1.CLOCK]["objects"]["bridge"]["sha256"]
+                elif fault == "link":
+                    pipes["1"][0] = "pipe"
+                elif fault == "peers":
+                    pipes["1"][1] = []
+                elif fault == "duplicate":
+                    pipes["2"] = pipes["1"]
+                elif fault == "shared peer":
+                    pipes["1"][1] = roles[w1.SIM]["pipes"]["1"][1]
+                elif fault == "receiver":
+                    pose["receiver"]["fd"] = "1"
+                else:
+                    pose["argv"][0] += ".wrong"
+                with self.assertRaisesRegex(ValueError, "W1"):
+                    e.translate(last, vars(self.s.binding))
+
+    def test_failure_after_binding_before_pose_publication(self):
+        self.snapshots = observations(self, "thread")
+        self.assertNotIn(w1.POSE, self.snapshots[0]["roles"])
+        self.assertIn("bindings", self.snapshots[0])
+        self.assertEqual(self.verify(self.persist())["issues"], ["W1 ZMQbg/IO/0 thread"])
+
+    def test_observed_pipe_failure(self):
+        self.snapshots = observations(self, "pipe")
+        self.assertEqual(self.verify(self.persist())["issues"], ["W1 shared output pipe"])
 
     def test_complete(self):
         result = self.persist()
@@ -345,6 +511,112 @@ class Evidence(unittest.TestCase):
         result = self.persist()
         self.assertFalse(result.complete)
         self.assertIn("unbound native wait", result.persistence[0])
+
+    def test_bad_wait_preserves_continuity_failure(self):
+        self.snapshots = observations(self, "continuity")
+        self.teardown["native"][w1.POSE]["started_ticks"] += 1
+        h = self.s.reserve()
+        marker = self.s.marker.read_bytes()
+        result = e.persist(h, self.snapshots, self.teardown, lambda phase: PREFERRED)
+        self.assertEqual(self.s.marker.read_bytes(), marker)
+        self.assertEqual(result.issues, ["W1 writer identity"])
+        self.assertEqual(result.persistence, [(e.TEARDOWN, "ValueError", "unbound native wait")])
+        self.assert_prefix(result, 2)
+
+    def test_malformed_teardown_after_identification_failure(self):
+        self.snapshots = observations(self, "identify")
+        self.teardown.update(acquisition_error="record gate", teardown_errors=["stop failed"])
+        del self.teardown["native"]
+        result = self.persist()
+        self.assertEqual(result.issues, ["W1 receiver partial", "record gate", "stop failed"])
+        self.assert_prefix(result, 1)
+
+    def test_bad_wait_preserves_other_findings(self):
+        self.teardown.update(acquisition_error="acquisition failed", teardown_errors=["flush failed"])
+        self.teardown["native"][w1.POSE]["returncode"] = False
+        self.teardown["native"][w1.CLOCK]["returncode"] = -15
+        result = self.persist()
+        self.assertEqual(result.issues, ["acquisition failed", "flush failed",
+                                         w1.CLOCK + " child exit nonzero or unknown"])
+        self.assert_prefix(result, 2)
+
+    def test_malformed_error_list(self):
+        self.snapshots = observations(self, "continuity")
+        self.teardown.update(acquisition_error="failed", teardown_errors=["first", None])
+        result = self.persist()
+        self.assertEqual(result.issues, ["W1 writer identity", "failed", "first"])
+        self.assert_prefix(result, 2)
+
+    def test_invalid_update_after_latched_failure(self):
+        self.snapshots = observations(self, "continuity") + self.snapshots[1:]
+        result = self.persist()
+        self.assertEqual(result.issues, ["W1 writer identity"])
+        self.assertEqual(result.persistence[0][0], e.WRITERS[2])
+        self.assert_prefix(result, 2)
+
+    def test_bad_wait_with_write_and_release_faults(self):
+        self.snapshots = observations(self, "continuity")
+        self.teardown.update(native=[], acquisition_error="gate", teardown_errors=["stop"])
+        h = self.s.reserve()
+        write, flock = os.write, fcntl.flock
+
+        def fail(fd, data):
+            if (self.directory / e.WRITERS[1]).exists():
+                raise OSError("write failed")
+            return write(fd, data)
+
+        def unlock(fd, flags):
+            if flags == fcntl.LOCK_UN:
+                raise OSError("unlock failed")
+            return flock(fd, flags)
+
+        with patch.object(os, "write", side_effect=fail), patch.object(fcntl, "flock", side_effect=unlock):
+            result = e.persist(h, self.snapshots, self.teardown, lambda phase: PREFERRED)
+        self.assertFalse(result.complete)
+        self.assertIsNone(result.digest)
+        self.assertEqual(result.issues, ["W1 writer identity", "gate", "stop"])
+        self.assertEqual(result.persistence, [(e.TEARDOWN, "ValueError", "native waits"),
+                                              (e.WRITERS[1], "OSError", "write failed")])
+        self.assertTrue(any("unlock failed" in f.error for f in result.reservation.secondary))
+        self.assertEqual(set(result.durable), {e.SPENT, e.WRITERS[0]})
+        self.assertEqual(self.files()[e.WRITERS[1]], b"")
+        self.assertNotIn(e.FINAL, self.files())
+        self.s.lockable()
+
+    def test_prefix_requires_bound_teardown(self):
+        self.snapshots = observations(self, "continuity")
+        for change in (dict(operation="synthetic-only/other"), dict(run="other"),
+                       dict(source="historical"), dict(source="linux"), None):
+            with self.subTest(change=change):
+                s = Scenario(self)
+                teardown = dict(self.teardown, operation=s.fixture.operation)
+                if change:
+                    teardown.update(change)
+                else:
+                    del teardown["operation"]
+                result = e.persist(s.reserve(), self.snapshots, teardown, lambda phase: PREFERRED)
+                self.assertEqual(result.issues, ["W1 writer identity"])
+                self.assertIn("teardown binding", result.persistence[0])
+                self.assertFalse(result.readings)
+                self.assertFalse(result.durable)
+                self.assertEqual(list(s.paths["evidence"].iterdir()), [])
+                s.lockable()
+
+    def test_foreign_source_after_invalid_update(self):
+        contradict(self.snapshots, "inode")
+        self.snapshots += (dict(self.snapshots[-1], source="historical"),)
+        result = self.persist()
+        self.assertIn("W1 source/run", result.persistence[-1])
+        self.assertFalse(result.readings)
+        self.assert_prefix(result)
+
+    def test_prefix_storage_refusal(self):
+        self.snapshots = observations(self, "continuity")
+        self.teardown["native"] = None
+        result = self.persist(lambda p: storage.STOP if p == "active" else PREFERRED)
+        self.assertEqual(result.issues, ["W1 writer identity"])
+        self.assertIn("storage stop", result.persistence[-1])
+        self.assert_prefix(result, 0)
 
     def test_multiple_failures(self):
         self.snapshots = observations(self, "continuity")
