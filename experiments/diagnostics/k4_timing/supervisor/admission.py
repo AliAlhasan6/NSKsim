@@ -7,7 +7,7 @@ from . import review_plan as w2
 from .candidate_space import natural
 from .static_inputs import PACKAGES, decode, sha
 
-VERSION = "nsk.k4.admission.offline.v1"
+VERSION = "nsk.k4.admission.offline.v1a"
 PASS, BLOCK, UNKNOWN, QUALIFIED = "PASS", "BLOCK", "UNKNOWN", "QUALIFIED"
 ROOTS = ("bag", "trace", "report", "evidence", "scratch")
 
@@ -216,7 +216,7 @@ def assess(expected, review, snapshot, window, operation=None):
                        and str(PurePosixPath(p)) == p and ".." not in PurePosixPath(p).parts)
                        for p in expected.destinations)
             or not all(map(natural, (expected.begin_ns, expected.end_ns, snapshot.at_ns,
-                                     window.now_ns, window.epoch_ns)))):
+                                     window.now_ns)))):
         raise ValueError("invalid offline envelope")
     m = Matrix()
     m.check("policy", expected.policy, VERSION)

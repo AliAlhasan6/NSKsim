@@ -6,8 +6,8 @@ from .admission import Binding, PASS, BLOCK, UNKNOWN, QUALIFIED
 from .calibration import reference
 from .calibration_output import Stop
 from .calibration_stats import SECOND
-from .candidate_model import GROUPS
-from .candidate_policy import Role, mapping, timer_valid
+from .candidate_model import GROUPS, TTL, get
+from .candidate_policy import Role, maintenance as indicators, mapping, timer_valid
 from .candidate_space import directory_id, natural
 from .comparison_adapter import Adapter
 from .comparison_output import PREFERRED
@@ -17,7 +17,7 @@ from .host_sources import TIMERS
 @dataclass(frozen=True)
 class Wake:
     at_ns: int
-    epoch_ns: int
+    epoch_ns: int | None
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class Reply:
     scheduled_ns: int
     start_ns: int
     at_ns: int  # decoded receipt, never collection end
-    epoch_ns: int
+    epoch_ns: int | None
     raw: dict
 
 
@@ -37,8 +37,9 @@ class Window:
     origin_ns: int
     events: tuple
     now_ns: int
-    epoch_ns: int
+    epoch_ns: int | None
     entry_boot: str | None
+    epoch_reliable: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,12 +99,52 @@ def contradiction(raw, namespace):
     return len(seen) > 1 or (type(depth) is list and len(depth) > 1 and all(map(positive, depth)))
 
 
+class WallClock:
+    """Track ordered epochs separately from the model's monotonic clock."""
+
+    def __init__(self, reliable):
+        self.previous = None
+        self.issues = [] if reliable is True else [("window", "uncertain")]
+
+    def read(self, epoch, location):
+        if not natural(epoch):
+            self.issues.append((location, "missing" if epoch is None else "invalid"))
+            # The frozen model needs a numeric epoch. Keep replay moving for
+            # independent observations, but withhold all timer conclusions.
+            return self.previous or 0
+        if self.previous is not None and epoch < self.previous:
+            self.issues.append((location, "regression", self.previous, epoch))
+        self.previous = epoch
+        return epoch
+
+
+def invalidated_signals(raw, event, prior):
+    """Only independent indicators, never inventory, helper proof or timer clearance."""
+    earlier = {}
+    if prior and 0 <= event.start_ns - prior.started_ns <= TTL["frequent"]:
+        earlier["database"] = get(prior, "database")
+    values = {key: mapping(raw.get(key)) for key in ("locks", "database", "units")}
+    facts = indicators(values, earlier, {"gaps": []}, 0)
+    return sorted({name for name in facts["positive"]
+                   if "inconsistent:" + name not in facts["gaps"]})
+
+
+def next_deadline(origin, event):
+    """The next mandatory grid point, including after an off-grid refresh."""
+    period = SECOND if event.tier == "frequent" else 10 * SECOND
+    return origin + ((event.scheduled_ns - origin) // period + 1) * period
+
+
 def replay(m, expected, window, known):
     """Use the accepted scheduler and tier baselines. Latch observed hazards until review."""
     if type(window.events) is not tuple or not natural(window.origin_ns):
         raise ValueError("invalid stream")
     ns = expected.namespace if positive(expected.namespace) else None
     adapter = Adapter(expected.generation, window.origin_ns, ns)
+    wall = WallClock(window.epoch_reliable)
+    prior = None
+    invalidated = []
+    overdue = None
     signals = set()
     faults = set()
     conflict = False
@@ -112,16 +153,21 @@ def replay(m, expected, window, known):
     previous = window.origin_ns
     if previous < expected.begin_ns:
         faults.add("outside_interval")
-    for event in window.events:
-        if type(event) not in (Wake, Reply) or not all(map(natural, (event.at_ns, event.epoch_ns))):
+    for index, event in enumerate(window.events):
+        if type(event) not in (Wake, Reply) or not natural(event.at_ns):
             raise ValueError("invalid event")
         if not previous <= event.at_ns <= window.now_ns:
             faults.add("clock_regression")
             break
         previous = event.at_ns
+        epoch = wall.read(event.epoch_ns, index)
         try:
             if type(event) is Wake:
-                tick = adapter.tick(event.at_ns, event.epoch_ns)
+                tick = adapter.tick(event.at_ns, epoch)
+                if tick["decisions"]["frequent"] == "started":
+                    # Preserve the last accepted comparator at dispatch. A
+                    # subsequent miss drops it from the ordinary model.
+                    prior = adapter.model.latest.get("frequent")
                 if "missed" in tick["decisions"].values():
                     faults.add("missed")
                 continue
@@ -129,19 +175,43 @@ def replay(m, expected, window, known):
                     or event.start_ns >= event.scheduled_ns + SECOND):
                 faults.add("invalid_start")
                 break
+            if not expected.begin_ns <= event.scheduled_ns <= event.at_ns <= expected.end_ns:
+                faults.add("outside_interval")
+                continue
             raw = components(event)
             job = dict(generation=event.generation, tier=event.tier, scheduled_ns=event.scheduled_ns,
                        start_ns=event.start_ns)
-            view = adapter.publish(job, raw, event.at_ns, event.epoch_ns)
-            if job["invalidated"]:
+            # publish checks generation, outstanding token and start/receipt
+            # order before any component may contribute an adverse finding.
+            view = adapter.publish(job, raw, event.at_ns, epoch)
+            mismatch = contradiction(raw, ns)
+            conflict |= mismatch
+            stop = None
+            if event.tier == "frequent":
+                fs = mapping(raw.get("filesystem"))
+                free = fs.get("available")
+                if (natural(free) and storage.decision(free, "active") in ("stop", "breach")
+                        and isinstance(fs.get("identity"), dict) and directory_id(fs)):
+                    stop = free
+                    breaches.append((event.at_ns, free))
+            deadline = next_deadline(window.origin_ns, event)
+            if job["invalidated"] or event.at_ns > deadline:
                 faults.add("invalidated")
+                if not job["invalidated"]:
+                    # The next wake will break the baseline (completed > due).
+                    # Do not expose the transient monitoring view before then.
+                    overdue = max(overdue or 0, deadline)
+                late_signals = invalidated_signals(raw, event, prior)
+                signals.update(late_signals)
+                reason = "missed_while_pending" if job["invalidated"] else "past_deadline"
+                invalidated.append(dict(tier=event.tier, scheduled_ns=event.scheduled_ns,
+                                        start_ns=event.start_ns, receipt_ns=event.at_ns,
+                                        epoch_ns=event.epoch_ns, reason=reason,
+                                        namespace_conflict=mismatch, stop_bytes=stop,
+                                        maintenance=late_signals))
                 continue
-            conflict |= contradiction(raw, ns)
             signals.update(view["maintenance"]["positive"])
             if event.tier == "frequent":
-                free = mapping(raw.get("filesystem")).get("available")
-                if natural(free) and storage.decision(free, "active") in ("stop", "breach"):
-                    breaches.append((event.at_ns, free))
                 pair = adapter.model.deltas["frequent"]["filesystem"]
                 if pair.get("unattributed", 0) > 0:
                     residuals.append((event.at_ns, pair["unattributed"]))
@@ -155,10 +225,13 @@ def replay(m, expected, window, known):
             raise ValueError("invalid component structure") from exc
     if window.now_ns < previous:
         faults.add("clock_regression")
-    if window.now_ns >= window.origin_ns + adapter.model.index * SECOND:
+    next_wake = window.origin_ns + adapter.model.index * SECOND
+    if window.now_ns >= next_wake:
         faults.add("missing_wake")
     broken = faults - {"missing_wake", "missed", "outside_interval", "invalidated"}
     m.add("continuity", BLOCK if broken else UNKNOWN if faults else PASS, sorted(faults))
+    if invalidated:
+        m.add("invalidated", UNKNOWN, invalidated)
     m.add("host.contradiction", BLOCK if conflict else PASS if ns and adapter.model.scope_id
           else UNKNOWN, "namespace conflict" if conflict else "observed comparisons only")
     if signals:
@@ -170,7 +243,11 @@ def replay(m, expected, window, known):
         m.pending.add("unattributed decline")
     if broken:
         return None
-    return adapter.model.view(window.now_ns, window.epoch_ns)
+    epoch = wall.read(window.epoch_ns, "decision")
+    view = adapter.model.view(window.now_ns, epoch)
+    m.add("wall_clock", UNKNOWN if wall.issues else PASS, wall.issues)
+    m.add("pending", UNKNOWN if view["pending"] else PASS, view["pending"])
+    return None if overdue is not None and next_wake <= overdue else view
 
 
 def visibility(m, view):
@@ -202,6 +279,10 @@ WAITS_NS = (120 + 60 + 120 + 300 + 1 + TEARDOWN_S) * SECOND + (12300 * SECOND + 
 
 def maintenance(m, view, epoch, overhead):
     facts = view["maintenance"]
+    reliable = m.rows["wall_clock"]["state"] == PASS
+    if not reliable:
+        facts = dict(facts, scheduled=[], gaps=[*facts["gaps"], "wall_clock"],
+                     coverage=UNKNOWN, state="ACTIVE" if facts["positive"] else UNKNOWN)
     state = facts["state"]
     m.add("maintenance", BLOCK if state == "ACTIVE" else UNKNOWN if state == UNKNOWN else PASS,
           facts)
@@ -213,8 +294,11 @@ def maintenance(m, view, epoch, overhead):
     for name in TIMERS:
         timer = mapping(values.get(name))
         due = timer.get("next_epoch_ns")
-        valid = timer_valid(timer, epoch)
+        valid = reliable and timer_valid(timer, epoch)
         m.add(name, PASS if valid else UNKNOWN, due)
+        if reliable and timer_valid(timer, 0) and due <= epoch:
+            m.add(name + ".expired", UNKNOWN, dict(due_ns=due, decision_epoch_ns=epoch),
+                  required=False)
         clear = valid and natural(overhead) and due - epoch > WAITS_NS + overhead
         m.add(name + ".horizon", PASS if clear else UNKNOWN, due - epoch if valid else None)
         if not clear:
@@ -291,7 +375,11 @@ def inspect_window(m, expected, snapshot, window):
           PASS if len(observed) == len(boots) else UNKNOWN)
     m.add("host.namespace_reference", PASS if positive(expected.namespace) else UNKNOWN)
     known = writer_evidence(m, snapshot)
-    view = replay(m, expected, window, known)
+    if m.rows["window.binding"]["state"] == PASS:
+        view = replay(m, expected, window, known)
+    else:
+        m.add("continuity", UNKNOWN, ["unbound_stream"])
+        view = None
     if any(v["state"] == UNKNOWN and k.startswith("writer.") for k, v in m.rows.items()):
         m.pending.add("unresolved writer ownership or relevance")
     if view is None:

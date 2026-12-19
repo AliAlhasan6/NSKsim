@@ -410,5 +410,293 @@ class Policy(unittest.TestCase):
                                  "QUALIFIED" if value < PREFERRED else "PASS")
 
 
+class Boundary(unittest.TestCase):
+    def setUp(self):
+        self.b, self.s, self.review = evidence()
+
+    def assess(self, window):
+        result = a.assess(self.b, self.review, self.s, window)
+        self.assertFalse(result["launch_eligible"])
+        self.assertEqual(result["execution"], "NOT_STARTED")
+        return result
+
+    def pending(self, w, count, *tiers):
+        result = self.assess(replace(w, events=w.events[:-count]))
+        self.assertEqual(result["technical"], "UNKNOWN")
+        self.assertIn("pending", result["missing"])
+        self.assertCountEqual(result["rows"]["pending"]["detail"], tiers)
+        return result["rows"]
+
+    def test_initial_expensive(self):
+        self.pending(stream(self.b, length=1), 1, "expensive")
+
+    def test_periodic_with_active_reply_omitted(self):
+        def edit(i, f, s):
+            if i == 10:
+                s["units"][SERVICES[0]].update(ActiveState="active", SubState="running", MainPID=4)
+        w = stream(self.b, edit, length=11)
+        self.assertEqual(self.assess(w)["technical"], "BLOCK")
+        rows = self.pending(w, 1, "expensive")
+        self.assertEqual(rows["fresh.units"]["detail"]["state"], "cached")
+        self.assertEqual(rows["fresh.units"]["detail"]["age_ns"], 10*SECOND)
+
+    def test_event_refresh(self):
+        def edit(i, f, s):
+            if i:
+                f["devices"]["disk"]["identity"]["inode"] += 1
+        w = stream(self.b, edit, length=6, extra=(5,))
+        self.pending(w, 1, "expensive")
+        self.assertEqual(self.assess(w)["technical"], "PASS")
+
+    def test_frequent_prevents_qualified(self):
+        w = stream(self.b, lambda i, f, s: f["filesystem"].update(available=storage.LAUNCH),
+                   length=3)
+        rows = self.pending(w, 1, "frequent")
+        self.assertEqual(rows["storage.available"]["state"], "QUALIFIED")
+        self.assertEqual(self.assess(w)["technical"], "QUALIFIED")
+
+    def test_both_tiers(self):
+        self.pending(stream(self.b, length=11), 2, "frequent", "expensive")
+
+    def test_successful_completion(self):
+        w = stream(self.b, length=11)
+        self.pending(w, 1, "expensive")
+        r = self.assess(w)
+        self.assertEqual(r["technical"], "PASS")
+        self.assertEqual(r["rows"]["pending"]["detail"], [])
+
+    def test_unavailable_completion(self):
+        w = stream(self.b, length=11)
+        w.events[-1].raw["units"] = DENIED
+        r = self.assess(w)
+        self.assertEqual(r["technical"], "UNKNOWN")
+        self.assertIn("fresh.units", r["missing"])
+        self.assertNotIn("pending", r["missing"])
+
+    def test_pending_with_blocker(self):
+        w = stream(self.b, length=11)
+        w.events[-2].raw["filesystem"]["available"] = storage.STOP
+        r = self.assess(replace(w, events=w.events[:-1]))
+        self.assertIn("pending", r["missing"])
+        self.assertIn("storage.stop_observed", r["blockers"])
+        self.assertEqual(r["technical"], "BLOCK")
+
+    def test_unsampled_cache(self):
+        r = self.assess(stream(self.b))
+        self.assertEqual(r["technical"], "PASS")
+        self.assertEqual(r["rows"]["fresh.units"]["detail"]["state"], "cached")
+        self.assertEqual(r["rows"]["pending"]["state"], "PASS")
+
+    def uncertain(self, w, reason):
+        r = self.assess(w)
+        self.assertEqual(r["technical"], "UNKNOWN")
+        self.assertEqual(r["rows"]["continuity"]["state"], "PASS")
+        self.assertEqual(r["rows"]["storage.prelaunch"]["state"], "PASS")
+        self.assertIn(reason, [issue[1] for issue in r["rows"]["wall_clock"]["detail"]])
+        self.assertEqual(r["rows"]["maintenance"]["detail"]["scheduled"], [])
+        for name in TIMERS:
+            self.assertIn(name + ".horizon", r["missing"])
+        return r["rows"]
+
+    def test_horizon_regression_counterexample(self):
+        def edit(i, f, s):
+            for name in TIMERS:
+                s["units"][name]["next_epoch_ns"] = WAITS_NS + 1_500_000_000
+        w = stream(self.b, edit)
+        self.assertEqual(WAITS_NS, 2_352_666_666_667)
+        r = self.assess(w)
+        self.assertEqual(r["technical"], "UNKNOWN")
+        self.assertCountEqual(r["missing"], [name + ".horizon" for name in TIMERS])
+        self.uncertain(replace(w, epoch_ns=0), "regression")
+
+    def test_event_regression_then_recovery(self):
+        w = stream(self.b, length=3)
+        events = list(w.events)
+        events[4] = replace(events[4], epoch_ns=SECOND-1)
+        rows = self.uncertain(replace(w, events=tuple(events)), "regression")
+        self.assertEqual(rows["wall_clock"]["detail"], [(4, "regression", SECOND, SECOND-1)])
+
+    def test_decision_regression_even_with_distant_timers(self):
+        self.uncertain(replace(stream(self.b), epoch_ns=SECOND-1), "regression")
+
+    def test_forward_jump_expires_timer(self):
+        r = self.assess(replace(stream(self.b), epoch_ns=DUE))
+        self.assertEqual(r["rows"]["wall_clock"]["state"], "PASS")
+        self.assertEqual(r["rows"]["fresh.units"]["detail"]["age_ns"], SECOND)
+        self.assertIn(TIMERS[0], r["missing"])
+        self.assertIn(TIMERS[0]+".expired", r["rows"])
+        self.assertFalse(r["blockers"])
+
+    def test_unequal_clock_progression(self):
+        w = stream(self.b)
+        events = tuple(replace(e, epoch_ns=e.at_ns + i) for i, e in enumerate(w.events))
+        r = self.assess(replace(w, events=events, epoch_ns=SECOND+100))
+        self.assertEqual(r["technical"], "PASS")
+
+    def test_missing_event_epoch(self):
+        w = stream(self.b)
+        events = (replace(w.events[0], epoch_ns=None), *w.events[1:])
+        self.uncertain(replace(w, events=events), "missing")
+
+    def test_missing_or_unreliable_decision_epoch(self):
+        w = stream(self.b)
+        self.uncertain(replace(w, epoch_ns=None), "missing")
+        self.uncertain(replace(w, epoch_ns=False), "invalid")
+        self.uncertain(replace(w, epoch_reliable=False), "uncertain")
+
+    def test_clock_uncertainty_keeps_active_maintenance(self):
+        w = stream(self.b)
+        w.events[2].raw["units"][SERVICES[0]].update(
+            ActiveState="active", SubState="running", MainPID=4)
+        r = self.assess(replace(w, epoch_ns=None))
+        self.assertIn("maintenance", r["blockers"])
+        self.assertIn("wall_clock", r["missing"])
+        self.assertIn(TIMERS[0]+".horizon", r["missing"])
+
+    def late(self, length=3):
+        w = stream(self.b, length=length)
+        e = list(w.events)
+        # Second 2 wake precedes the second 1 receipt. No second 2 frequent job.
+        f = replace(e[4], at_ns=2*SECOND, epoch_ns=2*SECOND)
+        return replace(w, events=tuple(e[:4] + [e[5], f] + e[7:]))
+
+    def test_invalidated_combined(self):
+        w = self.late()
+        f = w.events[-1]
+        f.raw["filesystem"]["available"] = storage.STOP
+        f.raw["visibility"]["init_ns"] = 999
+        r = self.assess(w)
+        self.assertEqual(r["technical"], "BLOCK")
+        self.assertCountEqual(r["blockers"], ["storage.stop_observed", "host.contradiction"])
+        self.assertEqual(r["rows"]["continuity"]["detail"], ["invalidated", "missed"])
+        item, = r["rows"]["invalidated"]["detail"]
+        self.assertEqual((item["start_ns"], item["scheduled_ns"], item["receipt_ns"]),
+                         (SECOND, SECOND, 2*SECOND))
+        self.assertEqual(item["reason"], "missed_while_pending")
+
+    def test_invalidated_stop(self):
+        w = self.late()
+        w.events[-1].raw["filesystem"]["available"] = storage.FLOOR-1
+        self.assertEqual(self.assess(w)["blockers"], ["storage.stop_observed"])
+
+    def test_invalidated_scope(self):
+        w = self.late()
+        w.events[-1].raw["visibility"]["observer_ns"] = NS+1
+        self.assertEqual(self.assess(w)["blockers"], ["host.contradiction"])
+
+    def test_invalidated_held_lock_and_metadata(self):
+        w = self.late()
+        raw = w.events[-1].raw
+        raw["locks"][LOCKS[0]]["holders"].append(dict(pid=-1, mode="WRITE"))
+        raw["database"][DATABASE[0]]["size"] += 1
+        r = self.assess(w)
+        self.assertEqual(r["blockers"], ["maintenance.positive"])
+        self.assertCountEqual(r["rows"]["maintenance.positive"]["detail"],
+                              ["held:" + LOCKS[0], "metadata:" + DATABASE[0]])
+
+    def late_expensive(self):
+        w = stream(self.b, helper=True, length=11)
+        e = w.events
+        late = replace(e[2], at_ns=10*SECOND, epoch_ns=10*SECOND)
+        return replace(w, events=e[:2]+e[3:-1]+(late,))
+
+    def test_invalidated_service_without_inventory_or_helper_clearance(self):
+        w = self.late_expensive()
+        w.events[-1].raw["units"][SERVICES[0]].update(
+            ActiveState="active", SubState="running", MainPID=4)
+        r = self.assess(w)
+        self.assertIn("maintenance.positive", r["blockers"])
+        self.assertIn("fresh.inventory", r["missing"])
+        self.assertIn("fresh.units", r["missing"])
+        self.assertFalse(r["rows"]["maintenance"]["detail"]["role_verified"])
+
+    def test_invalidated_healthy(self):
+        r = self.assess(self.late())
+        self.assertEqual(r["technical"], "UNKNOWN")
+        self.assertFalse(r["blockers"])
+        self.assertIn("fresh.filesystem", r["missing"])
+        self.assertIn("maintenance", r["missing"])
+
+    def test_invalidated_wrong_generation_or_token(self):
+        w = self.late()
+        f = w.events[-1]
+        f.raw["filesystem"]["available"] = storage.STOP
+        for altered in (replace(f, generation="foreign"), replace(f, scheduled_ns=0),
+                        replace(f, start_ns=0)):
+            r = self.assess(replace(w, events=w.events[:-1]+(altered,)))
+            self.assertIn("continuity", r["blockers"])
+            self.assertNotIn("storage.stop_observed", r["rows"])
+            self.assertNotIn("invalidated", r["rows"])
+
+    def test_substituted_window(self):
+        w = self.late()
+        w.events[-1].raw["visibility"]["init_ns"] = NS+1
+        r = self.assess(replace(w, binding=replace(self.b, provenance="historical")))
+        self.assertIn("window.binding", r["blockers"])
+        self.assertNotIn("host.contradiction", r["blockers"])
+
+    def test_outside_bound_interval(self):
+        self.b = replace(self.b, end_ns=SECOND)
+        self.s = replace(self.s, binding=self.b)
+        w = self.late()
+        w.events[-1].raw["filesystem"]["available"] = storage.STOP
+        r = self.assess(w)
+        self.assertIn("outside_interval", r["rows"]["continuity"]["detail"])
+        self.assertNotIn("storage.stop_observed", r["rows"])
+
+    def test_invalidated_malformed_adverse_fields(self):
+        w = self.late()
+        raw = w.events[-1].raw
+        raw["filesystem"]["available"] = False
+        raw["visibility"]["init_ns"] = True
+        raw["locks"][LOCKS[0]]["holders"].append(dict(pid=True))
+        self.assertFalse(self.assess(w)["blockers"])
+        slow = self.late_expensive()
+        slow.events[-1].raw["units"][SERVICES[0]] = dict(LoadState="loaded", ActiveState="active")
+        self.assertFalse(self.assess(slow)["blockers"])
+
+    def test_invalidated_valid_sibling(self):
+        w = self.late()
+        raw = w.events[-1].raw
+        raw["visibility"] = DENIED
+        raw.pop("database")
+        raw["filesystem"]["available"] = storage.STOP
+        self.assertEqual(self.assess(w)["blockers"], ["storage.stop_observed"])
+
+    def test_invalidation_recovery_requires_new_baseline(self):
+        w = self.late(length=5)
+        first = replace(w, events=w.events[:-2], now_ns=3*SECOND, epoch_ns=3*SECOND)
+        r = self.assess(first)
+        self.assertIn("storage.allocations", r["missing"])
+        r = self.assess(w)
+        self.assertEqual(r["rows"]["storage.allocations"]["state"], "PASS")
+        self.assertIn("continuity", r["missing"])
+        self.assertEqual(r["technical"], "UNKNOWN")
+
+    def test_same_deadline_receipt_before_wake_remains_eligible(self):
+        w = stream(self.b, length=3)
+        events = list(w.events)
+        events[4] = replace(events[4], at_ns=2*SECOND, epoch_ns=2*SECOND)
+        r = self.assess(replace(w, events=tuple(events)))
+        self.assertEqual(r["rows"]["continuity"]["state"], "PASS")
+        self.assertNotIn("invalidated", r["rows"])
+        self.assertEqual(r["rows"]["fresh.filesystem"]["state"], "PASS")
+
+    def test_strictly_late_receipt_before_delayed_wake(self):
+        w = stream(self.b)
+        t = 2*SECOND+1
+        last = replace(w.events[-1], at_ns=t, epoch_ns=t)
+        last.raw["locks"][LOCKS[0]]["holders"].append(dict(pid=-1, mode="WRITE"))
+        r = self.assess(replace(w, events=w.events[:-1]+(last,), now_ns=t, epoch_ns=t))
+        self.assertIn("observations", r["missing"])
+        self.assertIn("maintenance.positive", r["blockers"])
+        self.assertEqual(r["rows"]["invalidated"]["detail"][0]["reason"], "past_deadline")
+
+    def test_prior_policy_cannot_supply_current_operation(self):
+        old = replace(self.b, policy="nsk.k4.admission.offline.v1")
+        r = a.assess(self.b, self.review, self.s, stream(self.b), a.MockOperation(old, True, True))
+        self.assertEqual(r["operation_binding"], "BLOCK")
+
+
 if __name__ == "__main__":
     unittest.main()

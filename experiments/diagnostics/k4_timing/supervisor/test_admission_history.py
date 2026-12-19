@@ -82,6 +82,8 @@ class Historical(unittest.TestCase):
                             "storage.allocations", "review.reconstruction"):
                     self.assertIn(key, result["missing"])
                 rows = result["rows"]
+                for check in ("pending", "wall_clock"):
+                    self.assertEqual(rows[check], dict(state="PASS", required=True, detail=[]))
                 self.assertEqual(rows["host.observer_ns"]["state"], "PASS")
                 self.assertEqual(rows["host.counter_coverage"]["state"], "UNKNOWN")
                 self.assertEqual(rows["host.init_ns"]["detail"], "denied")
