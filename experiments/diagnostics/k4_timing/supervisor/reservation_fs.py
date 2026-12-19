@@ -118,11 +118,17 @@ class _Lease:
         self.held = []
         self._owners = {}
         self.payload = None
+        self.evidence = None
 
     def location(self, key):
         if key == ".":
             return self.arena.root, None
-        parent, name = LOCATIONS[key]
+        if self.evidence is not None and key in self.evidence.members:
+            from .evidence import NAMES
+            require(key in NAMES, "unexpected evidence name")
+            parent, name = "evidence", key
+        else:
+            parent, name = LOCATIONS[key]
         fd = self.fds[parent]
         require(os.path.samestat(os.fstat(fd), self.pins[parent]), parent + " descriptor")
         return name, fd
@@ -303,7 +309,12 @@ class _Lease:
 
     def empty(self, key):
         self.verify(key)
-        require(not os.listdir(self.fds[key]), key + " unexpected contents")
+        if key == "evidence" and self.evidence is not None:
+            from .evidence import _Files
+            require(type(self.evidence) is _Files, "invalid evidence transition")
+            self.evidence.read(self)
+        else:
+            require(not os.listdir(self.fds[key]), key + " unexpected contents")
 
     def identity(self, key, fd):
         try:

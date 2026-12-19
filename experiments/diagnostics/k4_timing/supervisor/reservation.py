@@ -204,6 +204,11 @@ class _Reservation:
             self.record.fail(key, exc)
         return self.record.primary is None
 
+    def _consumption(self):
+        return a.w2.canonical(dict(purpose=PURPOSE, operation=self._operation,
+                                   binding=asdict(self._expected), filesystem=FILESYSTEM,
+                                   state="consumed"))
+
     def start(self):
         lease = self._lease
         try:
@@ -220,13 +225,10 @@ class _Reservation:
             self._refresh("locked")
             if not self._audit():
                 return self.release()
-            payload = a.w2.canonical(dict(purpose=PURPOSE, operation=self._operation,
-                                          binding=asdict(self._expected), filesystem=FILESYSTEM,
-                                          state="consumed"))
             self._phase("consume")
             if not self._audit():
                 return self.release()
-            lease.consume(payload, self._phase)
+            lease.consume(self._consumption(), self._phase)
             self._refresh("consumed")
             if not self._audit():
                 return self.release()
