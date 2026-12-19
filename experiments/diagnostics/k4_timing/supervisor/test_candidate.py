@@ -269,6 +269,262 @@ class Schedule(unittest.TestCase):
         self.assertEqual(ticks[5]["snapshot"]["comparisons"]["expensive"]["reason"],
                          "no_baseline")
 
+    def test_init_contradiction_requires_fresh_inventory(self):
+        def edit(f, s, i):
+            if i == 1:
+                f["visibility"]["init_ns"] = 999
+        self.edit = edit
+        ticks = self.ticks(6)
+        for i in range(1, 5):
+            snap = ticks[i]["snapshot"]
+            self.assertEqual(snap["maintenance"]["state"], "UNKNOWN")
+            self.assertEqual(snap["components"]["inventory"]["state"], "unavailable")
+            self.assertEqual(snap["comparisons"]["expensive"]["state"], "UNKNOWN")
+        restored = ticks[5]["snapshot"]
+        self.assertEqual(restored["maintenance"]["state"], "NONE_OBSERVED")
+        self.assertEqual(restored["comparisons"]["expensive"]["reason"], "no_baseline")
+
+    def test_contradiction_keeps_independent_positives(self):
+        def edit(f, s, i):
+            s["units"][SERVICES[0]].update(ActiveState="active", SubState="running", MainPID=2)
+            if i == 1:
+                f["visibility"]["init_ns"] = 999
+                f["database"][DATABASE[0]]["size"] += 1
+        self.edit = edit
+        result = self.ticks(2)[1]["snapshot"]["maintenance"]
+        self.assertEqual(result["state"], "ACTIVE")
+        self.assertEqual(result["coverage"], "UNKNOWN")
+        self.assertCountEqual(result["positive"], [SERVICES[0], "metadata:" + DATABASE[0]])
+
+    def test_contradiction_and_recovery_completion_order(self):
+        # A concurrent inventory started before the first restored agreement.
+        for recovery in (False, True):
+            for fast, slow in ((0, 0), (0, 5), (5, 0), (5, 5)):
+                with self.subTest(recovery=recovery, fast=fast, slow=slow):
+                    self.setUp()
+                    def edit(f, s, i):
+                        if i == (9 if recovery else 10):
+                            f["visibility"]["init_ns"] = 999
+                    self.edit = edit
+                    self.delay["frequent", 10] = fast
+                    self.delay["expensive", 10] = slow
+                    ticks = self.ticks(16)
+                    for i in range(11, 15):
+                        snap = ticks[i]["snapshot"]
+                        self.assertEqual(snap["maintenance"]["state"], "UNKNOWN")
+                        self.assertNotIn("events", snap["comparisons"]["expensive"])
+                    self.assertEqual(ticks[15]["snapshot"]["maintenance"]["state"], "NONE_OBSERVED")
+
+    def test_denial_and_missing_after_contradiction(self):
+        def edit(f, s, i):
+            if i == 1:
+                f["visibility"]["init_ns"] = 999
+            elif 2 <= i <= 5:
+                f["visibility"]["init_ns"] = DENIED
+            elif i == 6:
+                del f["visibility"]["init_ns"]
+        self.edit = edit
+        ticks = self.ticks(11)
+        self.assertEqual(ticks[2]["snapshot"]["visibility"]["gaps"]["init_ns"], "denied")
+        self.assertIn("init_ns", ticks[6]["snapshot"]["visibility"]["gaps"])
+        self.assertEqual(ticks[7]["snapshot"]["maintenance"]["state"], "UNKNOWN")
+        self.assertEqual(ticks[10]["snapshot"]["maintenance"]["state"], "NONE_OBSERVED")
+
+    def test_persistent_denial_local_pairs(self):
+        self.edit = lambda f, s, i: f["visibility"].update(init_ns=DENIED)
+        ticks = self.ticks(31)
+        self.assertEqual(self.slow(), [0, 5, 10, 20, 30])
+        self.assertTrue(all(t["snapshot"]["maintenance"]["state"] == "UNKNOWN" for t in ticks))
+        self.assertEqual(ticks[10]["snapshot"]["comparisons"]["expensive"]["events"][3]
+                         ["delta_bytes"], 5)
+
+    def test_helper_must_reestablish_two_proofs(self):
+        def edit(f, s, i):
+            s.update(raw_at(i * SECOND, True)[1])
+            if i == 11:
+                f["visibility"]["init_ns"] = 999
+        self.edit = edit
+        ticks = self.ticks(21)
+        self.assertEqual(ticks[10]["snapshot"]["maintenance"]["state"], "RESIDENT_IDLE")
+        for i in (11, 12, 15, 19):
+            self.assertFalse(ticks[i]["snapshot"]["maintenance"]["role_verified"])
+        self.assertEqual(ticks[20]["snapshot"]["maintenance"]["state"], "RESIDENT_IDLE")
+
+    def test_cached_timer_refresh_once(self):
+        self.edit = lambda f, s, i: s["units"][TIMERS[0]].update(next_epoch_ns=2 * SECOND)
+        ticks = self.ticks(31)
+        self.assertEqual(self.slow(), [0, 5, 10, 20, 30])
+        self.assertIn("timer:" + TIMERS[0], ticks[2]["triggers"])
+        self.assertTrue(all(t["snapshot"]["maintenance"]["state"] == "UNKNOWN" for t in ticks[2:]))
+
+    def test_cached_timer_recovery_and_second_expiry(self):
+        def edit(f, s, i):
+            s["units"][TIMERS[0]]["next_epoch_ns"] = (2 if i == 0 else 13) * SECOND
+        self.edit = edit
+        ticks = self.ticks(22)
+        self.assertEqual(self.slow(), [0, 5, 10, 15, 20])
+        self.assertEqual(ticks[5]["snapshot"]["maintenance"]["state"], "NONE_OBSERVED")
+        self.assertIn("timer:" + TIMERS[0], ticks[13]["triggers"])
+        self.assertNotIn("timer:" + TIMERS[0], ticks[12]["triggers"])
+
+    def test_supplied_epoch_and_pending_timer(self):
+        self.delay["expensive", 0] = 3 * SECOND
+        self.edit = lambda f, s, i: s["units"][TIMERS[0]].update(next_epoch_ns=50)
+        ticks = [self.model.tick(i * SECOND, epoch, "fixture")
+                 for i, epoch in enumerate((0, 100, 100, 49, 50, 51))]
+        self.assertFalse(any("timer:" + TIMERS[0] in t["triggers"] for t in ticks[:4]))
+        self.assertIn("timer:" + TIMERS[0], ticks[4]["triggers"])
+        self.assertEqual(self.slow(), [0, 5])
+
+    def test_package_marker_change_same_birth(self):
+        def edit(f, s, i):
+            if i >= 10:
+                s["inventory"][3]["marker"] = "dpkg"
+        self.edit = edit
+        ticks = self.ticks(31)
+        self.assertEqual(self.slow(), [0, 10, 15, 20, 30])
+        self.assertIn("marker_appeared", ticks[15]["triggers"])
+        self.assertEqual(ticks[10]["snapshot"]["maintenance"]["state"], "UNKNOWN")
+        self.assertNotIn("process_identity", ticks[15]["triggers"])
+
+    def test_marker_change_then_removal(self):
+        def edit(f, s, i):
+            s["inventory"][3]["marker"] = "dpkg" if i < 10 else "apt" if i < 20 else "other"
+        self.edit = edit
+        ticks = self.ticks(31)
+        self.assertIn("marker_changed", ticks[15]["triggers"])
+        self.assertIn("marker_disappeared", ticks[25]["triggers"])
+        self.assertEqual(ticks[25]["snapshot"]["maintenance"]["state"], "NONE_OBSERVED")
+
+    def test_unknown_marker_is_not_a_disappearance(self):
+        def edit(f, s, i):
+            s["inventory"][3]["marker"] = "dpkg" if i < 10 else None
+        self.edit = edit
+        ticks = self.ticks(16)
+        self.assertIn("markers", ticks[15]["triggers"])
+        self.assertNotIn("marker_disappeared", ticks[15]["triggers"])
+        self.assertEqual(ticks[10]["snapshot"]["maintenance"]["state"], "UNKNOWN")
+
+    def test_newly_readable_package_marker(self):
+        def edit(f, s, i):
+            if i < 10:
+                s["inventory"][3] = DENIED
+            else:
+                s["inventory"][3]["marker"] = "dpkg"
+        self.edit = edit
+        ticks = self.ticks(26)
+        self.assertIn("marker_newly_readable", ticks[15]["triggers"])
+        self.assertNotIn("process_identity", ticks[15]["triggers"])
+        self.assertEqual(self.slow(), [0, 5, 10, 15, 20])
+
+    def test_marked_process_reuse_and_exit(self):
+        def edit(f, s, i):
+            if i >= 20:
+                del s["inventory"][3]
+            else:
+                s["inventory"][3].update(marker="dpkg", started_ticks=3 if i < 10 else 4)
+        self.edit = edit
+        ticks = self.ticks(26)
+        self.assertIn("process_identity", ticks[15]["triggers"])
+        self.assertIn("marked_process_exit", ticks[25]["triggers"])
+
+    def test_stable_helper_no_extra_refresh(self):
+        self.edit = lambda f, s, i: s.update(raw_at(i * SECOND, True)[1])
+        self.ticks(31)
+        self.assertEqual(self.slow(), [0, 10, 20, 30])
+
+    def test_adjacent_event_and_periodic(self):
+        for delay, decision in ((0, "started"), (2 * SECOND, "missed")):
+            with self.subTest(delay=delay):
+                self.setUp()
+                self.delay["expensive", 9] = delay
+                self.edit = lambda f, s, i: f["database"][DATABASE[0]].update(size=int(i >= 8))
+                ticks = self.ticks(21)
+                self.assertEqual(ticks[9]["decisions"]["expensive"], "started")
+                self.assertEqual(ticks[10]["decisions"]["expensive"], decision)
+                self.assertEqual(ticks[20]["decisions"]["expensive"], "started")
+                if delay:
+                    self.assertEqual(self.slow(), [0, 9, 14, 20])
+
+    def test_marker_entry_with_positive_service(self):
+        def edit(f, s, i):
+            if i >= 10:
+                s["inventory"][7] = dict(s["inventory"][3], pid=7, marker="apt")
+                s["units"][SERVICES[0]].update(ActiveState="active", SubState="running", MainPID=7)
+        self.edit = edit
+        ticks = self.ticks(16)
+        self.assertIn("marked_process_entry", ticks[15]["triggers"])
+        result = ticks[10]["snapshot"]["maintenance"]
+        self.assertEqual(result["state"], "ACTIVE")
+        self.assertIn("ambiguous_marker:apt", result["gaps"])
+
+    def test_expiring_timer_during_query(self):
+        self.delay["expensive", 10] = 3 * SECOND
+        self.edit = lambda f, s, i: s["units"][TIMERS[0]].update(next_epoch_ns=11 * SECOND)
+        ticks = self.ticks(21)
+        self.assertIn("timer:" + TIMERS[0], ticks[11]["triggers"])
+        self.assertEqual(ticks[11]["snapshot"]["pending"], ["expensive"])
+        self.assertEqual(self.slow(), [0, 10, 15, 20])
+
+    def test_observer_namespace_replacement(self):
+        def edit(f, s, i):
+            if i == 1:
+                f["visibility"]["observer_ns"] = 88
+        self.edit = edit
+        ticks = self.ticks(6)
+        self.assertEqual(ticks[2]["snapshot"]["maintenance"]["state"], "UNKNOWN")
+        self.assertEqual(ticks[5]["snapshot"]["comparisons"]["expensive"]["reason"], "no_baseline")
+
+    def test_malformed_nested_shapes(self):
+        cases = (
+            ("locks", LOCKS[0], None), ("database", DATABASE[0], []),
+            ("inventory", 3, None), ("inventory", 1, {"pid": True, "started_ticks": 1}),
+            ("units", RESIDENT, []), ("units", TIMERS[1], None),
+            ("visibility", "mount", None), ("visibility", "nspid", [False]),
+            ("visibility", "mount", dict(root=True, procfs=True, id=1, limits=[{}])),
+            ("visibility", "init_ns", dict(error=[])),
+        )
+        for key, name, value in cases:
+            with self.subTest(key=key, name=name, value=value):
+                self.setUp()
+                def edit(f, s, i):
+                    (f if key in f else s)[key][name] = value
+                self.edit = edit
+                snap = self.ticks(6)[5]["snapshot"]
+                result = snap["maintenance"]
+                self.assertEqual(result["state"], "UNKNOWN")
+                self.assertTrue(result["gaps"])
+                self.assertEqual(snap["comparisons"]["frequent"]["filesystem"]["available_loss"], 1)
+
+    def test_invalid_component_preserves_activity(self):
+        def edit(f, s, i):
+            f.update(locks=None, visibility=[])
+            s.update(inventory=False)
+            s["units"][SERVICES[0]].update(ActiveState="active", MainPID=[], SubState="running")
+            s["units"][RESIDENT]["MainPID"] = {}
+            s["units"][TIMERS[1]]["next_epoch_ns"] = []
+        self.edit = edit
+        result = self.ticks(2)[1]["snapshot"]["maintenance"]
+        self.assertEqual(result["state"], "ACTIVE")
+        self.assertEqual(result["coverage"], "UNKNOWN")
+        self.assertIn("inconsistent:" + SERVICES[0], result["gaps"])
+        self.assertIn("inventory:invalid_component", result["gaps"])
+        self.assertIn(TIMERS[1] + ":missing_or_stale_timer", result["gaps"])
+
+    def test_malformed_holder_in_model(self):
+        self.edit = lambda f, s, i: f["locks"][LOCKS[0]].update(holders=[None])
+        ticks = self.ticks(6)
+        result = ticks[5]["snapshot"]["maintenance"]
+        self.assertIn("invalid_holder:" + LOCKS[0], result["gaps"])
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertFalse(result["owners"] or result["positive"])
+        self.assertNotIn("held_lock", ticks[5]["triggers"])
+
+    def test_invalid_source_contract(self):
+        for response in (None, (0,), (0, []), ("later", {})):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                Model(0, NS, lambda *args: response).tick(0, 0, "fixture")
+
 
 class Classification(unittest.TestCase):
     def setUp(self):
@@ -281,6 +537,37 @@ class Classification(unittest.TestCase):
     def test_resident(self):
         self.assertEqual(self.result()["state"], "RESIDENT_IDLE")
         self.assertEqual(self.result()["scheduled"], list(TIMERS))
+
+    def test_holder_shapes_and_mixed_evidence(self):
+        for invalid in (None, [], {}, {"pid": []}, {"pid": False}, {"pid": 2, "mode": []}):
+            with self.subTest(holder=invalid):
+                self.raw["locks"][LOCKS[0]]["holders"] = [
+                    invalid, dict(pid=2, birth=dict(pid=2, started_ticks=2))]
+                result = self.result()
+                self.assertEqual(result["state"], "ACTIVE")
+                self.assertEqual(result["owners"], [(LOCKS[0], 2, 2)])
+                self.assertIn("invalid_holder:" + LOCKS[0], result["gaps"])
+
+    def test_malformed_birth_never_matches(self):
+        for birth in (None, [], dict(pid=True, started_ticks=1), dict(pid=1, started_ticks=True),
+                      dict(pid=1, started_ticks=1, error="denied")):
+            with self.subTest(birth=birth):
+                self.raw["locks"][LOCKS[0]]["holders"] = [dict(pid=1, birth=birth)]
+                result = self.result()
+                self.assertEqual(result["state"], "ACTIVE")
+                self.assertEqual(result["owners"], [(LOCKS[0], 1, "UNKNOWN")])
+                self.assertIn("owner:" + LOCKS[0], result["gaps"])
+
+    def test_direct_policy_malformed_evidence(self):
+        self.raw["units"][RESIDENT]["MainPID"] = []
+        self.raw["units"][TIMERS[0]] = None
+        self.raw["inventory"][3] = None
+        self.raw["visibility"]["mount"] = dict(error=[])
+        self.old["locks"][LOCKS[0]] = None
+        result = self.result()
+        self.assertFalse(result["role_verified"])
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertTrue({"identities", "mount", "baseline:" + LOCKS[0]} <= set(result["gaps"]))
 
     def test_ambiguous_resident(self):
         self.raw.pop("role")
@@ -456,6 +743,30 @@ def window(origin, count):
 
 
 class Replay(unittest.TestCase):
+    def test_invalid_nested_records_rejected_before_interpretation(self):
+        for group, name, value in (("locks", LOCKS[0], dict(holders=[None])),
+                                   ("units", TIMERS[0], None), ("inventory", "3", []),
+                                   ("visibility", "mount", {"limits": [[]]})):
+            with self.subTest(group=group):
+                args = window(0, 1)
+                slot = args[0]["slots"][0]
+                data = json.loads(args[1][slot["file"]])
+                data["observation"]["raw"][group][name] = value
+                args[1][slot["file"]] = json.dumps(data).encode()
+                slot["bytes"] = len(args[1][slot["file"]])
+                with self.assertRaises(ValueError):
+                    replay.replay_window(*args)
+
+    def test_missing_replay_fields(self):
+        args = window(0, 1)
+        del args[0]["slots"][0]["scheduled_ns"]
+        with self.assertRaises(ValueError):
+            replay.replay_window(*args)
+        args = window(0, 1)
+        args[1]["1-D-00.json"] = b'{"observation":{}}'
+        with self.assertRaises(ValueError):
+            replay.replay_window(*args)
+
     def test_paired_earlier_only(self):
         rows, pairs = replay.replay_window(*window(0, 3))
         self.assertEqual([p["observer"] for p in pairs], [512, 1024])

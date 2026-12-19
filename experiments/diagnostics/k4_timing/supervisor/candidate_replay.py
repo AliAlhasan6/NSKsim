@@ -9,6 +9,7 @@ import stat
 
 from .calibration_stats import ORDER, SECOND, reduce_record
 from .candidate_model import FAST, GROUPS, Model
+from .candidate_policy import identified, recognized, valid_holder
 from .candidate_space import filesystem_pair, natural
 from .host_observer import failed, interpret, timing
 
@@ -60,19 +61,62 @@ def decode(data):
 
 
 def normalize(rows):
+    require(isinstance(rows, dict), "inventory shape")
     if failed(rows):
         return rows
     result = {}
     for key, row in rows.items():
-        require(re.fullmatch("[1-9][0-9]*", key) and
-                (failed(row) or row["pid"] == int(key)), "invalid PID")
+        require(isinstance(key, str) and re.fullmatch("[1-9][0-9]*", key)
+                and (failed(row) or identified(int(key), row)), "invalid PID or birth")
         result[int(key)] = row
     return result
 
 
+def validate_nested(raw):
+    """Reject broken v1 inputs before invoking the frozen interpreter."""
+    for name in ("database", "locks", "units", "devices"):
+        group = raw[name]
+        require(failed(group) or all(isinstance(row, dict) for row in group.values()), name)
+    if not failed(raw["locks"]):
+        for lock in raw["locks"].values():
+            if failed(lock):
+                continue
+            require(isinstance(lock.get("holders"), list), "lock holders")
+            for holder in lock["holders"]:
+                require(valid_holder(holder) and "mode" in holder
+                        and isinstance(holder.get("birth", {}), dict), "lock holder")
+    if not failed(raw["units"]):
+        for unit in raw["units"].values():
+            require(failed(unit) or (all(isinstance(unit.get(k), str) for k in
+                                        ("LoadState", "ActiveState", "SubState"))
+                                     and natural(unit.get("next_epoch_ns", 0))), "unit fields")
+    if not failed(raw["inventory"]):
+        for row in raw["inventory"].values():
+            require(failed(row) or (
+                (recognized(row.get("marker")) or failed(row.get("marker")))
+                and (natural(row.get("write_bytes")) or failed(row.get("write_bytes")))
+                and natural(row.get("start_ns")) and natural(row.get("end_ns"))
+                and isinstance(row.get("owner"), str)), "process fields")
+    data = raw["visibility"]
+    if not failed(data):
+        for key in ("observer_ns", "init_ns"):
+            require(failed(data.get(key)) or natural(data.get(key)), "namespace")
+        depth, mount = data.get("nspid"), data.get("mount")
+        require(failed(depth) or isinstance(depth, list), "namespace depth")
+        require(failed(mount) or (isinstance(mount, dict) and "root" in mount and "procfs" in mount
+                                 and isinstance(mount.get("limits"), list)
+                                 and all(isinstance(v, str) for v in mount["limits"])), "proc mount")
+
+
 def observation(data, window, slot, reference, previous):
     wrapper = decode(data)
+    require(isinstance(wrapper, dict) and isinstance(wrapper.get("observation"), dict)
+            and {"rep", "condition", "scheduled_ns"} <= wrapper.keys(), "observation envelope")
     record = wrapper["observation"]
+    require({"source", "host_pid_ns", "observation_only", "costs", "raw", "findings"}
+            <= record.keys() and isinstance(record["costs"], dict)
+            and all(natural(record.get(k)) for k in ("start_ns", "end_ns", "epoch_ns")),
+            "observation fields")
     start, end = record["start_ns"], record["end_ns"]
     require(wrapper["rep"] == window["rep"] and wrapper["condition"] == window["condition"]
             and wrapper["scheduled_ns"] == slot["scheduled_ns"]
@@ -83,17 +127,21 @@ def observation(data, window, slot, reference, previous):
             and (not previous or previous["end_ns"] <= slot["scheduled_ns"])
             and record["epoch_ns"] == slot["epoch_ns"], "record binding")
     raw = record["raw"]
-    require(set(raw) == set(FAST) | {"inventory", "units"}, "component set")
+    require(isinstance(raw, dict) and set(raw) == set(FAST) | {"inventory", "units"}
+            and all(isinstance(component, dict) for component in raw.values()), "component set")
     raw["inventory"] = normalize(raw["inventory"])
+    validate_nested(raw)
     cursor = start
     for name in ("visibility", "inventory", "locks", "database", "units", "filesystem", "devices"):
-        cost = record["costs"][name]
+        cost = record["costs"].get(name)
+        require(isinstance(cost, dict) and natural(cost.get("start_ns"))
+                and natural(cost.get("end_ns")), "component timestamps")
         begin, finish = cost["start_ns"], cost["end_ns"]
         require(cursor <= begin <= finish <= end and cost == timing(
             begin, finish, previous["costs"][name] if previous else None), "component clock")
         cursor = finish
-    require(all(record[k] == v for k, v in timing(start, end, previous).items())
-            and raw["filesystem"]["available"] == slot["available"], "poll timing or space")
+    require(timing(start, end, previous).items() <= record.items()
+            and raw["filesystem"].get("available") == slot["available"], "poll timing or space")
     prior = None
     if previous:
         prior = dict(raw=previous["raw"], gaps=previous["findings"]["maintenance"]["current"]["gaps"])
@@ -127,6 +175,9 @@ def interval(earlier, later, info, directory):
 
 def replay_window(window, files, metadata, reference, directory):
     """One new model per window. Dispatch by deadline, publish only on completion."""
+    require(isinstance(window, dict) and natural(window.get("start_ns"))
+            and natural(window.get("rep")) and window.get("condition") in ("C", "D")
+            and isinstance(window.get("slots"), list), "window shape")
     start = window["start_ns"]
     results, pairs = [], []
     previous = previous_info = None
@@ -139,6 +190,10 @@ def replay_window(window, files, metadata, reference, directory):
     model = Model(start, reference, select)
     for i, slot in enumerate(window["slots"]):
         name = f'{window["rep"]}-{window["condition"]}-{i:02}.json'
+        require(isinstance(slot, dict) and {"status", "index", "file", "coverage", "available"}
+                <= slot.keys() and all(natural(slot.get(k)) for k in
+                                       ("scheduled_ns", "start_ns", "end_ns", "epoch_ns", "bytes"))
+                and name in files and name in metadata, "missing slot fields or file")
         require(slot["status"] == "completed" and slot["index"] == i
                 and slot["scheduled_ns"] == start + i * SECOND and slot["file"] == name,
                 "incomplete or misplaced slot")
