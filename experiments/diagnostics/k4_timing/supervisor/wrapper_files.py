@@ -1,4 +1,5 @@
 """Private W4b fixture producers. All names below the lease are fixed here."""
+from contextlib import contextmanager
 import os
 
 from . import evidence as e
@@ -49,6 +50,7 @@ class Custody:
         self.directories = set(OWNED)
         self.locations = {}
         self.hashes = {}
+        self._pending_writer = None
         self.prepared = self.supervising = self.stopping = False
         self.roles = []
         lease.wrapper = self
@@ -93,6 +95,23 @@ class Custody:
                 and role == ("sim", "record", "explore")[len(self.roles)], "dispatch order")
         self.roles.append(role)
 
+    @contextmanager
+    def checkpoint(self, index, raw):
+        """Lend create() exactly one validated snapshot for the next position."""
+        require(self._pending_writer is None and 0 <= index < CAPACITY
+                and self.hashes.keys() & set(JOURNAL) == set(JOURNAL[:index]),
+                "writer sequence")
+        self._pending_writer = JOURNAL[index], raw
+        try:
+            yield
+        finally:
+            self._pending_writer = None
+
+    def journal_names(self):
+        self.check()
+        return {name for name in os.listdir(self.lease.fds["evidence"])
+                if name.startswith("observation-")}
+
     def create(self, producer, key, raw=None):
         require(key in CREATORS[producer] and key not in self.locations
                 and key not in self.directories, "producer collision " + key)
@@ -110,6 +129,8 @@ class Custody:
                 require(self.stopping and MCAP in self.hashes, "premature flush")
             if producer == "writer":
                 require("sim" in self.roles and not self.stopping, "inactive writer")
+                require(self._pending_writer == (key, raw), "unauthorized writer checkpoint")
+                self._pending_writer = None
         self.check()
         if key != "bag":
             self._register(key)

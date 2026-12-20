@@ -72,11 +72,13 @@ class Leader:
         self.role, self.args, self.rt = role, argv, rt
         self.pid = {"sim": w1.LEADER, "record": 20, "explore": 30}[role]
         self.returncode = None
+        self.received = []
 
     def poll(self):
         return self.returncode
 
     def send_signal(self, sig):
+        self.received.append(sig.name)
         self.returncode = 0
         if self.role == "record":
             self.rt.files.append("flush", "record.log", b"Recording stopped\n")
@@ -107,6 +109,10 @@ class Runtime(supervise.DiagnosticRuntime):
         self.ticks = 0
         self.polls = 0
         self.finished = set()
+        self.dispatched = {}
+        self.attempts = []
+        self.stop_errors = []
+        self.fallback = {}
 
     @contextmanager
     def session(self):
@@ -262,6 +268,7 @@ class Runtime(supervise.DiagnosticRuntime):
         self.result.enter("activity")
         child = Leader(role, argv, self)
         self.children[role] = child
+        self.dispatched[role] = child, child.pid
         if role == "sim":
             self._sim()
         elif role == "record":
@@ -271,16 +278,80 @@ class Runtime(supervise.DiagnosticRuntime):
             self.files.create("explore", "explore.log", log.encode())
         return child
 
+    def _owned(self, role):
+        child, pid = self.dispatched[role]
+        return (type(child) is Leader and self.children.get(role) is child
+                and child.rt is self and child.role == role and child.pid == pid)
+
     def stop(self, role, flush=None):
+        require(self._owned(role), "unbound synthetic leader")
         self.files.stopping = True
         self.result.enter("teardown")
-        self.result.stops.append(role)
-        super().stop(role, flush)
-        self.finished.add(role)
-        if role == "record" and "interrupt_teardown" in self.faults:
-            raise KeyboardInterrupt("synthetic teardown interruption")
-        if role == "sim" and "stop_error" in self.faults:
-            raise ValueError("synthetic stop failure")
+        if role not in self.result.stops:
+            self.result.stops.append(role)
+        self.attempts.append(role)
+        try:
+            super().stop(role, flush)
+            self.finished.add(role)
+            if role == "record" and "interrupt_teardown" in self.faults:
+                raise KeyboardInterrupt("synthetic teardown interruption")
+            if role == "sim" and "stop_error" in self.faults:
+                raise ValueError("synthetic stop failure")
+        except BaseException as exc:
+            # The supervisor may already have a different teardown error.
+            self.stop_errors.append(dict(role=role, attempt=len(self.attempts),
+                                         kind=type(exc).__name__, detail=str(exc)))
+            raise
+
+    def _recover_stops(self):
+        """One more opportunity per original live leader with no delivered signal."""
+        self.stopping = True
+        for role in ORDER:
+            if role not in self.dispatched or role in self.finished:
+                continue
+            child, _ = self.dispatched[role]
+            try:
+                require(self._owned(role), "unbound synthetic leader")
+                if child.poll() is not None:
+                    self.fallback[role] = "already exited"
+                    continue
+                if child.received:
+                    self.fallback[role] = "signal already delivered"
+                    continue
+
+                def flushed():
+                    # Only a still-live recorder reaches this point. An exited
+                    # pre-bag recorder keeps the supervisor's original verdict.
+                    return (child.poll() is not None and META in self.files.hashes
+                            and b"Recording stopped" in self.files.read("record.log"))
+
+                self.stop(role, flushed if role == "record" else None)
+                self.fallback[role] = "stop completed"
+            except BaseException as exc:
+                self.fallback[role] = f"{type(exc).__name__}: {exc}"
+            finally:
+                try:
+                    self.monitor.teardown()
+                except BaseException as exc:
+                    self.monitor.errors.append(f"fallback monitor: {exc}")
+
+        exits, remaining, received = {}, {}, {}
+        for role, (child, _) in self.dispatched.items():
+            received[role] = list(child.received)
+            exits[role] = remaining[role] = None
+            try:
+                require(self._owned(role), "unbound synthetic leader")
+                exits[role] = child.poll()
+                remaining[role] = [p.pid for p in self.members(role)]
+            except BaseException as exc:
+                self.fallback[role] = f"terminal observation: {exc}"
+        self.result.after_stop = dict(
+            signals=deepcopy(self.signals), received=received, attempts=self.attempts,
+            completed=sorted(self.finished), fallback=self.fallback, stop_errors=self.stop_errors,
+            terminated=[k for k in exits if exits[k] is not None],
+            unresolved=[k for k in exits if exits[k] is None or remaining[k] != []],
+            leader_exit=exits, remaining=remaining, conflicts=self.conflicts(),
+            monitor_errors=list(self.monitor.errors) if hasattr(self, "monitor") else [])
 
     def invoke(self, writers):
         rt = self
@@ -296,7 +367,7 @@ class Runtime(supervise.DiagnosticRuntime):
 
         def save(path, text):
             rt.result.record = decode(text.encode())
-            if "save_error" in rt.faults and rt.result.record.get("status") == "complete":
+            if "save_error" in rt.faults and rt.result.record.get("status") in ("complete", "failed"):
                 raise OSError("synthetic terminal save")
             self.files.save(path, text)
 
@@ -314,23 +385,5 @@ class Runtime(supervise.DiagnosticRuntime):
                     self.files.lease.arena.root / DESTINATIONS[4])
                 self.result.record = decode(canonical(record))
             finally:
-                # A BaseException can escape a stop or a save. Attempt every
-                # outstanding synthetic role independently, retaining the original record.
-                self.stopping = True
-                for role in ORDER:
-                    if role in self.children and role not in self.result.stops:
-                        try:
-                            self.stop(role)
-                        except BaseException as exc:
-                            self.result.fail("teardown", role, exc)
-                        try:
-                            self.monitor.teardown()
-                        except BaseException as exc:
-                            self.result.fail("teardown", "fallback monitor", exc)
+                self._recover_stops()
                 self.files.supervising = False
-                self.result.after_stop = dict(
-                    signals=deepcopy(self.signals),
-                    leader_exit={k: p.poll() for k, p in self.children.items()},
-                    remaining={k: [p.pid for p in self.members(k)] for k in self.children},
-                    conflicts=self.conflicts(),
-                    monitor_errors=list(self.monitor.errors) if hasattr(self, "monitor") else [])

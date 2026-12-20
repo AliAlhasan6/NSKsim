@@ -291,3 +291,107 @@ window verification. No W4c work has started. Production capacity, overhead,
 signal and crash containment, host visibility, maintenance and writer
 assessment, live authentication and authorization all remain open.
 No live operation, retry or push follows from this fixture.
+
+## W4b.1 · Journal integrity, interrupted stops and independent findings
+
+All three counterexamples reproduced on main at
+`9e704805df68a8d4ddd4a662e77d2c674035f9e0` before editing. The following
+corrections apply only to the serialized synthetic fixture.
+
+### F1 · Exact journal membership
+
+On the parent, directly creating observation 096 with invalid bytes after
+the first checkpoint gave 26 samples, no failures and complete true. The
+final index included the file while the receipt omitted it.
+
+The journal now checks for exactly one new W1 sample, applies W4a.1
+translation and permits a single creation for those exact bytes and the
+next name. Generic writer creation cannot use that permission later.
+Before writing the index and again from its saved bytes, check the W1
+count and terminal snapshot, physical journal names under the evidence
+descriptor, custody hashes, acknowledged receipts and index entries.
+All must describe exactly 001 through the observed count, with matching
+digests. Replay every generation against the external spend, launch
+reference, canonical envelope, sample sequence and prior observations.
+
+The original injection now fails at creation. A separate fault bypasses
+creation and the first index check to exercise independent rejection of
+a pinned, indexed tail during verification. A rewritten intermediate sample
+also fails with matching receipts. Prefix recovery still accepts only
+independently acknowledged consecutive observations. An unfinished tail
+can remain on disk. Capacity still stops at observation 97 with 96 saved.
+The 96-checkpoint and 1 MiB bounds remain synthetic only.
+
+### F2 · Interrupted stop recovery
+
+On the parent, interruption before the first recorder signal left PID 20
+present with unknown exit. All three roles were listed as attempted but
+only explorer and simulator received a signal.
+
+The original supervisor snapshot stays separate. The first-attempt order
+remains in `stops`. The `after_stop` record retains all attempts, stop errors,
+completed stops, signals logged by the runtime, signals received by each
+handle, fallback outcomes, observed exits, remaining members and unresolved
+roles. An earlier flush error cannot hide a later stop interruption.
+
+Give each unfinished role at most one fallback attempt in shutdown order.
+Require the original synthetic object, runtime, role and PID, a live poll
+and no delivered signal. Recheck recorder stop text and metadata when
+stopping a live recorder. Keep the supervisor's exact pre-bag exception
+and any missing flush verdict unchanged. Continue monitoring and attempt
+other roles independently under the retained locks. A confirmed exit,
+delivered signal or substituted handle prevents another signal. Unknown
+termination or remaining members leave an explicit unresolved failure.
+A successful fallback never erases the interruption.
+
+Each one-time pre-signal interruption recovered all three leaders with
+one delivered SIGINT each. The persistent recorder fault stopped after
+two attempts with PID 20 still unresolved. Tests also cover interruption
+after delivery and during flush, substitution, storage monitoring,
+earlier flush failure and simultaneous terminal save failure.
+
+### F3 · Diagnostic waits after terminal save failure
+
+On the parent, combining the failed terminal save with either a missing
+pose wait or child exit 3 left both shutdown and teardown empty despite
+the retained native log. The wrapper now records the save error and
+acquisition disagreement independently. It leaves acquisition.json as
+saved and never gives the full shutdown verifier an inconsistent record.
+
+When the saved acquisition and process projection agree with the verified
+inputs, the unchanged shutdown verifier remains authoritative. If the
+verifier cannot run, a separate diagnostic parser can read the pinned
+synthetic launch log using the validated W1 prefix, candidate births,
+direct parent and in-memory supervisor leader. It recognizes only the
+fixture's exact start and terminal records. Missing, ambiguous and
+conflicting events stay unknown. A missing log supplies no waits. The
+parser cannot establish a real wait or qualify shutdown.
+
+Both original cases now preserve the pose wait separately, respectively
+unknown and 3. The diagnostic report carries `diagnostic_only` and the
+verifier status. Teardown retains acquisition agreement, recorder evidence,
+the original leader observations and independent final process findings.
+No inconsistent acquisition receives a final index or digest. Separate
+faults cover missing metadata, earlier acquisition failure and failures
+writing the process projection, native log or teardown. Previously
+collected observations can survive in memory when persistence fails.
+Loss of custody can still prevent further safe reads or writes.
+
+### W4b.1 verification
+
+The [repository-root test and integrity commands above](#verification-from-the-repository-root)
+gave **548 passed, 0 failed, 0 errored, 0 skipped, 5 unavailable** on the
+final runs. The wrapper suite passed all 38 original cases plus 23 new
+ones. The other 487 passes comprised 56 evidence, 61 reservation, 79
+admission, 57 W1, 26 W2, seven trace, 36 comparison, 71 candidate, 36
+calibration, 42 observer and 16 restricted supervisor cases. Five known
+comparison IPC cases remained unavailable in the sandbox. No live graph
+tests ran. All 887 older and both sets of 307 historical entries verified
+read-only, totaling 1,501. Both registered manifest digests above matched.
+All 16 comparison windows verified and all four historical D windows
+remain UNKNOWN and ineligible.
+
+The W4b.1 changes confer no authority. Authorization remains BLOCK,
+launch_eligible false and execution NOT_STARTED. Production capacity,
+host behavior, crash recovery and actual trace, MCAP and window
+qualification remain open. Stop for independent ChatGPT Work review.

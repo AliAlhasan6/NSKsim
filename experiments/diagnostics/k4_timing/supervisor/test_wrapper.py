@@ -504,6 +504,356 @@ for name in (".batch.lock", ".runner.lock"):
         self.assertFalse(r.reservation.pending_release)
         self.s.lockable()
 
+    def test_premature_malformed_tail(self):
+        original = w.Journal._checkpoint
+
+        def premature(journal):
+            original(journal)
+            if len(journal.previous["samples"]) == 1:
+                journal.files.create("writer", wf.JOURNAL[-1], b"not an observation")
+
+        with patch.object(w.Journal, "_checkpoint", premature):
+            r = self.failed()
+        self.assertIn("unauthorized writer", r.primary.error)
+        self.assertFalse((self.folder/wf.JOURNAL[-1]).exists())
+        self.assertEqual(len(self.prefix(r)["samples"]), 1)
+
+    def test_premature_valid_next_observation(self):
+        original = w.Journal._checkpoint
+
+        def premature(journal):
+            original(journal)
+            if len(journal.previous["samples"]) == 1:
+                snapshot = journal.audit.evidence
+                start = snapshot["samples"][0]["end_ns"]
+                snapshot["samples"].append(dict(phase="continuity", start_ns=start,
+                                                 end_ns=start+1, gap_ns=0))
+                w.we._translate(snapshot, journal.launch["consumption"]["binding"],
+                                journal.previous, wf.CAPACITY)
+                name = wf.JOURNAL[1]
+                journal.files.create("writer", name, w.envelope(journal.ref, name, snapshot))
+
+        with patch.object(w.Journal, "_checkpoint", premature):
+            r = self.failed()
+        self.assertIn("unauthorized writer", r.primary.error)
+        self.assertNotIn(wf.JOURNAL[1], r.durable)
+
+    def test_duplicate_and_skipped_checkpoint(self):
+        original = w.Journal._checkpoint
+
+        def repeat(journal):
+            original(journal)
+            original(journal)
+
+        with patch.object(w.Journal, "_checkpoint", repeat):
+            r = self.failed()
+        self.assertIn("writer sequence", r.primary.error)
+        self.assertEqual(self.prefix(r), r.writer)
+
+        def skip(journal):
+            if len(journal.audit.evidence["samples"]) != 2:
+                original(journal)
+
+        with patch.object(w.Journal, "_checkpoint", skip):
+            r = w.Fixture(self).rehearse()
+        self.assertFalse(r.complete)
+        self.assertIn("writer sequence", r.primary.error)
+        self.assertNotIn(e.FINAL, r.durable)
+
+    def test_verify_rejects_tail_even_in_matching_index(self):
+        stop = runtime.Runtime.stop
+        check = w.Journal.check_bundle
+
+        def bypass(rt, role, flush=None):
+            if role == "record":
+                # Simulate both earlier checks being bypassed. The ordinary
+                # write still pins the tail and the real index includes its hash.
+                name, raw = wf.JOURNAL[-1], b"not an observation"
+                rt.files._pending_writer = name, raw
+                rt.files.create("writer", name, raw)
+            stop(rt, role, flush)
+
+        def final_only(journal, index):
+            if e.FINAL in journal.result.durable:
+                check(journal, index)
+
+        with patch.object(runtime.Runtime, "stop", bypass), \
+                patch.object(w.Journal, "check_bundle", final_only):
+            r = self.failed()
+        self.assertEqual(r.primary.phase, "verification")
+        self.assertIn("journal membership", r.primary.error)
+        index = decode((self.folder/e.FINAL).read_bytes())["data"]
+        self.assertIn(wf.JOURNAL[-1], index["members"])
+        self.assertNotIn(wf.JOURNAL[-1], r.durable)
+        self.assertIsNone(r.digest)
+        self.assertEqual(self.prefix(r), r.writer)
+
+    def test_verify_rejects_receipt_disagreement(self):
+        verify = w.verify
+
+        def lose_receipt(rt, journal):
+            del rt.result.durable[wf.JOURNAL[2]]
+            verify(rt, journal)
+
+        with patch.object(w, "verify", lose_receipt):
+            r = self.failed()
+        self.assertEqual(r.primary.phase, "verification")
+        self.assertIn("receipt disagreement", r.primary.error)
+        self.assertIsNone(r.digest)
+
+    def test_verify_replays_all_acknowledged_snapshots(self):
+        create = wf.Custody.create
+
+        def substitute(files, producer, name, raw=None):
+            if name == wf.JOURNAL[2]:
+                # All receipts will match the substituted bytes. Only this
+                # intermediate generation changes, leaving the last one valid.
+                data = decode(raw)
+                data["data"]["samples"][0]["start_ns"] -= 1
+                raw = w.canonical(data)
+                files._pending_writer = name, raw
+            create(files, producer, name, raw)
+
+        with patch.object(wf.Custody, "create", substitute):
+            r = self.failed()
+        self.assertIn("rewritten W1 history", r.primary.error)
+        self.assertNotIn(e.FINAL, r.durable)
+        self.assertIsNone(r.digest)
+
+    def test_final_index_count_checked_against_observations(self):
+        save = w.Journal.save
+
+        def wrong_count(journal, name, raw, *args):
+            if name == e.FINAL:
+                data = decode(raw)
+                data["data"]["samples"] -= 1
+                raw = w.canonical(data)
+            save(journal, name, raw, *args)
+
+        with patch.object(w.Journal, "save", wrong_count):
+            r = self.failed()
+        self.assertEqual(r.primary.phase, "verification")
+        self.assertIn("journal observation count", r.primary.error)
+        self.assertIsNone(r.digest)
+
+    def interrupt_before_signal(self, role, *faults, persistent=False):
+        send = runtime.Leader.send_signal
+        seen = []
+
+        def interrupt(child, sig):
+            if child.role == role:
+                seen.append(role)
+                if persistent or len(seen) == 1:
+                    raise KeyboardInterrupt("before first signal")
+                child.rt.files.check()
+            return send(child, sig)
+
+        with patch.object(runtime.Leader, "send_signal", interrupt):
+            r = self.failed(*faults)
+        self.assertIn("before first signal", r.record["teardown_errors"])
+        self.assertIsNone(r.record["leader_exit"][role])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(r.after_stop["attempts"].count(role), 2)
+        self.assertEqual(r.stops, list(runtime.ORDER))
+        self.assertEqual(r.space[-1]["phase"], "teardown")
+        self.assertEqual(r.reservation.continuity, "verified")
+        if not persistent:
+            self.assertEqual(r.after_stop["fallback"][role], "stop completed")
+            self.assertEqual(r.after_stop["unresolved"], [])
+            self.assertEqual(set(r.after_stop["completed"]), set(runtime.ORDER))
+            self.assertEqual(set(r.after_stop["terminated"]), set(runtime.ORDER))
+            self.assertEqual(r.after_stop["leader_exit"], dict.fromkeys(runtime.ORDER, 0))
+            self.assertEqual(r.after_stop["received"], dict.fromkeys(runtime.ORDER, ["SIGINT"]))
+        return r
+
+    def test_pre_signal_recorder(self):
+        r = self.interrupt_before_signal("record")
+        self.assertEqual(r.record["remaining"]["record"], [20])
+        self.assertEqual(r.after_stop["remaining"]["record"], [])
+        self.assertTrue(r.teardown["recorder"]["log"])
+        self.assertTrue(r.teardown["recorder"]["metadata"])
+        self.assertIsNone(r.teardown["recorder"]["flush"])
+
+    def test_pre_signal_explorer(self):
+        r = self.interrupt_before_signal("explore")
+        self.assertEqual(len(r.record["signals"]), 1)
+        self.assertTrue(r.teardown["recorder"]["consistent"])
+
+    def test_pre_signal_simulator(self):
+        r = self.interrupt_before_signal("sim")
+        self.assertEqual(len(r.record["signals"]), 2)
+        self.assertIsNone(r.shutdown["leader_exit"])
+
+    def test_interruption_after_earlier_flush_failure(self):
+        send = runtime.Leader.send_signal
+
+        def interrupt(child, sig):
+            if child.role == "explore" and child.rt.attempts.count("explore") == 1:
+                raise KeyboardInterrupt("second failure")
+            send(child, sig)
+
+        with patch.object(runtime.Leader, "send_signal", interrupt):
+            r = self.failed("no_metadata")
+        self.assertIn("missing flush", r.record["teardown_errors"])
+        self.assertEqual(r.after_stop["stop_errors"][0]["detail"], "second failure")
+        self.assertTrue(any("second failure" in f.error for f in r.failures))
+        self.assertFalse(r.after_stop["unresolved"])
+
+    def test_post_signal_interruption_no_replay(self):
+        send = runtime.Leader.send_signal
+
+        def interrupt(child, sig):
+            send(child, sig)
+            if child.role == "record":
+                raise KeyboardInterrupt("after delivery")
+
+        with patch.object(runtime.Leader, "send_signal", interrupt):
+            r = self.failed()
+        self.assertIn("after delivery", r.record["teardown_errors"])
+        self.assertEqual(r.after_stop["received"]["record"], ["SIGINT"])
+        self.assertEqual(r.after_stop["fallback"]["record"], "already exited")
+        self.assertNotIn("record", r.after_stop["completed"])
+        self.assertIn("record", r.after_stop["terminated"])
+        self.assertFalse(r.after_stop["unresolved"])
+
+    def test_interruption_during_flush_no_replay(self):
+        append = wf.Custody.append
+
+        def interrupt(files, producer, key, raw):
+            if producer == "flush":
+                raise KeyboardInterrupt("during flush")
+            append(files, producer, key, raw)
+
+        with patch.object(wf.Custody, "append", interrupt):
+            r = self.failed()
+        self.assertIn("during flush", r.record["teardown_errors"])
+        self.assertEqual(r.after_stop["received"]["record"], ["SIGINT"])
+        self.assertFalse(r.teardown["recorder"]["metadata"])
+        self.assertFalse(r.teardown["recorder"]["consistent"])
+        self.assertEqual(r.stops, list(runtime.ORDER))
+
+    def test_persistent_interruption_bounded(self):
+        r = self.interrupt_before_signal("record", persistent=True)
+        self.assertEqual(r.after_stop["unresolved"], ["record"])
+        self.assertEqual(r.after_stop["remaining"]["record"], [20])
+        self.assertEqual(r.after_stop["completed"], ["explore", "sim"])
+        self.assertIn("unresolved record", [f.check for f in r.failures])
+        self.assertIn("KeyboardInterrupt", r.after_stop["fallback"]["record"])
+
+    def test_fallback_refuses_substituted_leader(self):
+        send = runtime.Leader.send_signal
+        replacements = []
+
+        def substitute(child, sig):
+            if child.role == "record" and not replacements:
+                replacement = runtime.Leader(child.role, child.args, child.rt)
+                replacements.append(replacement)
+                child.rt.children[child.role] = replacement
+                raise KeyboardInterrupt("leader replaced")
+            send(child, sig)
+
+        with patch.object(runtime.Leader, "send_signal", substitute):
+            r = self.failed()
+        self.assertEqual(replacements[0].received, [])
+        self.assertEqual(r.after_stop["unresolved"], ["record"])
+        self.assertIn("unbound synthetic leader", r.after_stop["fallback"]["record"])
+        self.assertEqual(r.after_stop["completed"], ["explore", "sim"])
+
+    def test_fallback_with_failed_save(self):
+        r = self.interrupt_before_signal("record", "save_error", "no_metadata")
+        self.assertTrue(any("terminal save" in f.error for f in r.failures))
+        self.assertFalse(r.teardown["recorder"]["metadata"])
+        self.assertFalse(r.teardown["recorder"]["consistent"])
+        self.assertEqual(r.teardown["after_stop"], r.after_stop)
+        self.assertIsNone(r.digest)
+
+    def diagnostic_save_failure(self, expected, *faults):
+        with patch.object(w.shutdown, "audit", side_effect=AssertionError("unsafe verifier")) as audit:
+            r = self.failed("save_error", *faults)
+        audit.assert_not_called()
+        errors = [item.error for item in r.failures]
+        self.assertTrue(any("synthetic terminal save" in error for error in errors))
+        self.assertIn("acquisition disagreement", errors)
+        self.assertNotEqual(decode((self.folder/wf.ACQ).read_bytes()), r.record)
+        self.assertTrue(r.shutdown["diagnostic_only"])
+        self.assertEqual(r.teardown["shutdown_verifier"], "unavailable")
+        self.assertFalse(r.teardown["acquisition_agrees"])
+        self.assertEqual(r.teardown["native"]["pose_bridge"],
+                         dict(pid=12, started_ticks=100, returncode=expected))
+        self.assertEqual(r.teardown["native"]["clock_bridge"]["returncode"], 0)
+        self.assertEqual(r.teardown["after_stop"], r.after_stop)
+        self.assertEqual(r.teardown["leader_exit"], r.record["leader_exit"])
+        self.assertIn("pose_bridge child exit nonzero or unknown", errors)
+        self.assertNotIn(e.FINAL, r.durable)
+        self.assertIsNone(r.digest)
+        return r
+
+    def test_failed_save_missing_wait(self):
+        r = self.diagnostic_save_failure(None, "missing")
+        self.assertIn("terminal save", r.primary.error)
+        self.assertIn("pose_bridge: PID 12 exit unknown", r.shutdown["issues"])
+
+    def test_failed_save_nonzero_wait(self):
+        r = self.diagnostic_save_failure(3, "child_error")
+        self.assertIn("pose_bridge: PID 12 exit 3", r.shutdown["issues"])
+        self.assertTrue(r.teardown["recorder"]["consistent"])
+        self.assertEqual(decode((self.folder/e.TEARDOWN).read_bytes())["data"], r.teardown)
+
+    def test_failed_save_conflicting_waits(self):
+        r = self.diagnostic_save_failure(None, "conflicting")
+        self.assertIn("pose_bridge: PID 12 exit unknown", r.shutdown["issues"])
+
+    def test_failed_save_with_earlier_failures(self):
+        r = self.diagnostic_save_failure(None, "topics", "no_metadata", "ambiguous")
+        self.assertEqual(r.primary.check, "acquisition")
+        self.assertIn("missing flush", r.teardown["teardown_errors"])
+        self.assertFalse(r.teardown["recorder"]["metadata"])
+        self.assertIs(r.teardown["recorder"]["flush"], False)
+        self.assertNotIn("explore", r.after_stop["leader_exit"])
+
+    def test_failed_save_with_projection_write_error(self):
+        save = w.Journal.save
+
+        def fail(journal, name, *args):
+            if name == e.PROCESSES:
+                raise OSError("projection unavailable")
+            save(journal, name, *args)
+
+        with patch.object(w.Journal, "save", fail):
+            r = self.diagnostic_save_failure(3, "child_error")
+        self.assertIn(e.PROCESSES, [f.check for f in r.failures])
+        self.assertNotIn(e.PROCESSES, r.durable)
+        self.assertEqual(self.prefix(r), r.writer)
+
+    def test_failed_save_with_teardown_write_error(self):
+        save = w.Journal.save
+
+        def fail(journal, name, *args):
+            if name == e.TEARDOWN:
+                raise OSError("teardown sync")
+            save(journal, name, *args)
+
+        with patch.object(w.Journal, "save", fail):
+            r = self.diagnostic_save_failure(None, "missing")
+        self.assertTrue(any("teardown sync" in f.error for f in r.secondary))
+        self.assertNotIn(e.TEARDOWN, r.durable)
+
+    def test_failed_save_without_native_log_preserves_recorder(self):
+        create = wf.Custody.create
+
+        def fail(files, producer, name, raw=None):
+            if name == wf.NATIVE:
+                raise OSError("no launch log")
+            create(files, producer, name, raw)
+
+        with patch.object(wf.Custody, "create", fail):
+            r = self.failed("save_error", "no_metadata")
+        self.assertFalse(r.teardown["recorder"]["metadata"])
+        self.assertEqual(r.teardown["native"], {})
+        self.assertEqual(r.teardown["shutdown_verifier"], "unavailable")
+        self.assertTrue(any("no launch log" in f.error for f in r.failures))
+        self.assertIsNone(r.digest)
+
 
 if __name__ == "__main__":
     unittest.main()

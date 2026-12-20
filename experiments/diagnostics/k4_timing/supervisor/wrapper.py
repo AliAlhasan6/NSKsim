@@ -1,6 +1,7 @@
 """W4b test fixture only. No CLI, host source, caller paths or dispatch adapters."""
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+import re
 
 from .. import shutdown
 from . import admission, evidence as e, reservation, storage, writer_evidence as we
@@ -146,14 +147,31 @@ class Journal:
         snapshot = self.result.writer = self.audit.evidence
         index = len(snapshot["samples"]) - 1
         require(0 <= index < CAPACITY, "writer capacity exhausted")
+        require(index == len((self.previous or {}).get("samples", [])), "writer sequence")
         we._translate(snapshot, self.launch["consumption"]["binding"], self.previous, CAPACITY)
         name = JOURNAL[index]
-        self.save(name, envelope(self.ref, name, snapshot), "active")
+        raw = envelope(self.ref, name, snapshot)
+        with self.files.checkpoint(index, raw):
+            self.save(name, raw, "active")
         self.previous = snapshot
 
     def prefix(self):
         members = {k: self.files.read(k) for k in self.result.durable if k in JOURNAL or k == e.SPENT}
         return recover(self.marker, self.result.durable, members)
+
+    def check_bundle(self, index):
+        """Final bundles require an exact inventory, unlike prefix recovery."""
+        live = self.audit.evidence
+        count = len(live["samples"])
+        expected = set(JOURNAL[:count])
+        require(count <= CAPACITY and type(index["samples"]) is int and index["samples"] == count
+                and (not count or canonical(live) == canonical(self.result.writer)),
+                "journal observation count")
+        require(self.files.journal_names() == expected, "journal membership")
+        for inventory in (self.result.durable, self.files.hashes, index["members"]):
+            require({k for k in inventory if k.startswith("observation-")} == expected
+                    and all(inventory[k] == self.result.durable[k] for k in expected),
+                    "journal receipt disagreement")
 
 
 def native_log(faults):
@@ -191,12 +209,40 @@ def recorder(record, files):
                 flush=record.get("recorder_flush"), open_mcap=record.get("open_mcap"))
 
 
-def observations(rt, report):
+def diagnostic_waits(snapshot, record, raw, verifier):
+    """Read only the fixture log grammar against the verified W1 projection."""
+    issues = ["shutdown verifier " + verifier]
+    children = {}
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    leader = snapshot.get("leader", {}).get("pid")
+    for role, birth in snapshot.get("births", {}).items():
+        pid = birth["pid"]
+        if leader != record.get("leaders", {}).get("sim") or birth["ppid"] != leader:
+            issues.append(f"{role}: unbound native parent")
+            continue
+        start = f"1 [INFO] [{role}]: process started with pid [{pid}]"
+        events = [line for line in lines if f"[{role}]:" in line or f"pid [{pid}]" in line
+                  or re.search(rf"\[pid {pid}[,\]]", line)]
+        code = None
+        if len(events) == 2 and events[0] == start:
+            if events[1] == f"2 [INFO] [{role}]: process has finished cleanly [pid {pid}]":
+                code = 0
+            elif match := re.fullmatch(
+                    rf"2 \[ERROR\] \[{role}\]: process has died \[pid {pid}, exit code (-?\d+), fixture\]",
+                    events[1]):
+                code = int(match[1])
+        children[role] = dict(pid=pid, ppid=leader, returncode=code)
+        if code != 0:
+            issues.append(f"{role}: PID {pid} exit {code if code is not None else 'unknown'}")
+    return dict(diagnostic_only=True, verifier=verifier, children=children, issues=issues)
+
+
+def observations(rt, report, snapshot):
     r = rt.result
     record = r.record
     waits = {}
     for role, row in report.get("children", {}).items():
-        birth = (r.writer or {}).get("births", {}).get(role)
+        birth = (snapshot or {}).get("births", {}).get(role)
         if birth and birth["pid"] == row["pid"] and birth["ppid"] == row["ppid"]:
             waits[role] = dict(pid=row["pid"], started_ticks=birth["started_ticks"],
                                returncode=row["returncode"])
@@ -214,11 +260,21 @@ def capture(rt):
         r.fail(phase, "acquisition", record["acquisition_error"])
     for error in record.get("teardown_errors", []):
         r.fail("teardown", "supervisor", error)
-    for role, child in rt.children.items():
-        code = child.poll()
+    for event in r.after_stop.get("stop_errors", []):
+        if event["detail"] not in record.get("teardown_errors", []):
+            r.fail("teardown", event["role"] + " stop", event["kind"] + ": " + event["detail"])
+    for role, code in r.after_stop.get("leader_exit", {}).items():
         if code != 0 or record.get("leader_exit", {}).get(role) != code:
             saved = record.get("leader_exit", {}).get(role)
             r.fail("teardown", role + " leader", f"supervisor exit {saved}, final poll {code}")
+    for role in r.after_stop.get("unresolved", []):
+        r.fail("teardown", "unresolved " + role, r.after_stop["remaining"][role])
+    for role, outcome in r.after_stop.get("fallback", {}).items():
+        if outcome not in ("already exited", "stop completed"):
+            r.fail("teardown", "fallback " + role, outcome)
+    for error in r.after_stop.get("monitor_errors", []):
+        if error not in record.get("teardown_errors", []):
+            r.fail("teardown", "fallback monitor", error)
     if rt.children and r.stops != [role for role in ORDER if role in rt.children]:
         r.fail("teardown", "missing stop", r.stops)
     if record and record.get("status") != "complete" and not r.failures:
@@ -231,23 +287,54 @@ def finalize(rt, journal):
     r.enter("finalize")
     rt.validate(rt.plan)
     journal.guard("teardown")
-    if "sim" in rt.finished:
-        files.finish_traces()
-        files.create("native", NATIVE, native_log(rt.faults))
+    try:
+        acquisition_ok = (canonical(decode(files.read(ACQ))) == canonical(record)
+                          and record.get("trace") == rt.plan["trace"]
+                          and record.get("status") in ("complete", "failed"))
+    except (KeyError, OSError, ValueError) as exc:
+        r.fail("finalize", ACQ, exc)
+        acquisition_ok = False
+    if not acquisition_ok:
+        r.fail("finalize", ACQ, "acquisition disagreement")
+
+    # Freeze independent observations before a later evidence write can fail.
+    flush = recorder(record, files)
     last, projection = journal.prefix()
+    native = None
+    if "sim" in r.after_stop["terminated"]:
+        try:
+            files.create("native", NATIVE, native_log(rt.faults))
+            native = files.read(NATIVE)
+        except (OSError, ValueError) as exc:
+            r.fail("finalize", NATIVE, exc)
+        try:
+            files.finish_traces()
+        except (OSError, ValueError) as exc:
+            r.fail("finalize", "trace names", exc)
+    processes_ok = False
     if projection and (projection["processes"] or projection["roles"]):
-        journal.save(e.PROCESSES, canonical(dict(projection, schema=SCHEMA, launch_sha256=journal.ref)))
-    require(decode(files.read(ACQ)) == record and record["trace"] == rt.plan["trace"],
-            "acquisition disagreement")
-    if e.PROCESSES in files.hashes and NATIVE in files.hashes:
-        files.check()
-        report = r.shutdown = shutdown.audit(Path(rt.plan["evidence"]))
-        for issue in report["issues"]:
-            r.fail("teardown", "shutdown", issue)
-        journal.save("shutdown.json", canonical(report))
-    else:
-        r.fail("teardown", "shutdown", "unavailable")
-    observed = observations(rt, r.shutdown)
+        raw = canonical(dict(projection, schema=SCHEMA, launch_sha256=journal.ref))
+        try:
+            journal.save(e.PROCESSES, raw)
+            require(files.read(e.PROCESSES) == raw, "process projection mismatch")
+            processes_ok = True
+        except (OSError, ValueError) as exc:
+            r.fail("finalize", e.PROCESSES, exc)
+
+    verifier = "unavailable"
+    if acquisition_ok and processes_ok and native is not None:
+        try:
+            files.check()
+            r.shutdown = shutdown.audit(Path(rt.plan["evidence"]))
+            verifier = "failed" if r.shutdown["issues"] else "passed"
+        except (KeyError, OSError, ValueError) as exc:
+            r.fail("teardown", "shutdown verifier", exc)
+            verifier = "failed"
+    if not r.shutdown and last and native is not None:
+        r.shutdown = diagnostic_waits(last, record, native, verifier)
+    for issue in r.shutdown.get("issues", ["shutdown verifier unavailable"]):
+        r.fail("teardown", "shutdown", issue)
+    observed = observations(rt, r.shutdown, last)
     we.check_teardown_source(observed, rt.plan["operation"])
     issues = we.writer_issues(r.writer)
     we.collect_teardown(r.writer, observed, issues)
@@ -257,22 +344,27 @@ def finalize(rt, journal):
     complete_history = canonical(last) == canonical(r.writer)
     if not complete_history:
         r.fail("finalize", "journal", "incomplete writer persistence")
-    r.teardown = dict(observed, recorder=recorder(record, files), remaining=record["remaining"],
+    r.teardown = dict(observed, recorder=flush, remaining=record.get("remaining"),
+                      acquisition_agrees=acquisition_ok, shutdown_verifier=verifier,
                       after_stop=r.after_stop, writer_complete=complete_history,
                       persisted_samples=len((last or {}).get("samples", [])),
                       observed_samples=len((r.writer or {}).get("samples", [])),
-                      conflicts=record["conflicts"], signals=record["signals"],
+                      conflicts=record.get("conflicts"), signals=record.get("signals"),
                       observed_nonleaders=record.get("observed_nonleaders", {}), issues=issues)
     if not r.teardown["recorder"]["consistent"]:
         r.fail("teardown", "recorder", "inconsistent or incomplete flush evidence")
+    if r.shutdown:
+        journal.save("shutdown.json", canonical(r.shutdown))
     journal.save(e.TEARDOWN, envelope(journal.ref, e.TEARDOWN, r.teardown))
-    if not complete_history:
+    if (not complete_history or not acquisition_ok or r.shutdown.get("diagnostic_only")
+            or (rt.children and not r.shutdown)):
         return
     if "interrupt_final" in rt.faults:
         raise KeyboardInterrupt("synthetic final persistence interruption")
     index = dict(members=dict(files.hashes), samples=len((r.writer or {}).get("samples", [])),
                  state="incomplete" if r.failures else "recorded",
                  failures=[vars(item) for item in r.failures])
+    journal.check_bundle(index)
     journal.save(e.FINAL, envelope(journal.ref, e.FINAL, index))
 
 
@@ -281,6 +373,8 @@ def verify(rt, journal):
     rt.validate(rt.plan)
     require(files.read(e.SPENT) == canonical(e._reference(files.handle._consumption())),
             "consumption mismatch")
+    raw = files.read(e.FINAL)
+    journal.check_bundle(decode(raw)["data"])
     last, projection = journal.prefix()
     require(canonical(last) == canonical(r.writer), "terminal writer mismatch")
     if e.PROCESSES in files.hashes:
@@ -290,7 +384,9 @@ def verify(rt, journal):
         require(decode(files.read("shutdown.json")) == r.shutdown ==
                 shutdown.audit(Path(rt.plan["evidence"])), "shutdown mismatch")
     record = decode(files.read(ACQ))
-    require(record == r.record and r.teardown["recorder"] == recorder(record, files)
+    require(canonical(record) == canonical(r.record) and r.teardown["acquisition_agrees"]
+            and not r.shutdown.get("diagnostic_only")
+            and r.teardown["recorder"] == recorder(record, files)
             and files.read(e.TEARDOWN) == envelope(journal.ref, e.TEARDOWN, r.teardown),
             "teardown disagreement")
     rows = [decode(line) for line in files.read(SPACE).splitlines()]
@@ -315,7 +411,6 @@ def verify(rt, journal):
     index = dict(members=hashes, samples=len((r.writer or {}).get("samples", [])),
                  state="incomplete" if r.failures else "recorded",
                  failures=[vars(item) for item in r.failures])
-    raw = files.read(e.FINAL)
     require(raw == envelope(journal.ref, e.FINAL, index) and sha(raw) == r.durable[e.FINAL],
             "final evidence disagreement")
     r.digest = sha(raw)
