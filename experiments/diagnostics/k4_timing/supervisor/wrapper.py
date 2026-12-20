@@ -38,6 +38,7 @@ class Result:
     launch_eligible: bool = False
     execution: str = "NOT_STARTED"
     source: str = "synthetic"
+    diagnostic: dict | None = None
 
     def enter(self, phase):
         if not self.phases or self.phases[-1] != phase:
@@ -407,7 +408,7 @@ def verify(rt, journal):
                 and record["open_mcap"] == [str(Path(rt.plan["bag"]) / Path(MCAP).name)]
                 and rows[-1]["phase"] == "teardown" and len(rt.finished) == 3,
                 "incomplete synthetic teardown")
-    hashes = {k: sha(files.read(k)) for k in files.hashes if k != e.FINAL}
+    hashes = {k: files.digest(k) for k in files.hashes if k != e.FINAL}
     index = dict(members=hashes, samples=len((r.writer or {}).get("samples", [])),
                  state="incomplete" if r.failures else "recorded",
                  failures=[vars(item) for item in r.failures])
@@ -439,7 +440,11 @@ class Fixture(Scenario):
     def __init__(self, case):
         super().__init__(case, replace(evidence()[0], end_ns=3600 * SECOND))
 
-    def rehearse(self, *faults):
+    def rehearse(self, *faults, streams=None):
+        if streams is not None:
+            require(type(streams) is str and streams in ("ordinary", "crossing", "placeholder"),
+                    "synthetic streams only")
+            from . import w4c
         allowed = {"interrupt_prepare", "interrupt_activity", "interrupt_teardown", "interrupt_final",
                    "refuse", "stop", "decline", "monitor_error", "final_floor", "validation",
                    "publishers", "topics", "closed", "abort", "bad_abort", "abort_bag", "no_metadata",
@@ -455,11 +460,15 @@ class Fixture(Scenario):
         if type(handle) is reservation.Record:
             result = Result(handle, ["reservation"])
             result.fail("reservation", "refused", handle.primary)
+            if streams:
+                result.diagnostic = w4c.finish(result, {})
             return result
         r = Result(handle.record, ["reservation"])
         try:
             r.enter("reference")
             files = Custody(handle)
+            if streams in ("ordinary", "crossing"):
+                files.streams = streams
             journal = Journal(files, r, frozenset(faults))
             journal.save(e.SPENT, canonical(journal.launch), "prelaunch")
             r.enter("prepare")
@@ -468,7 +477,11 @@ class Fixture(Scenario):
                 raise KeyboardInterrupt("synthetic preparation interruption")
             files.check()
             with Runtime(files, r, journal.faults).session() as rt:
-                exercise(rt, journal)
+                try:
+                    exercise(rt, journal)
+                finally:
+                    if streams:
+                        r.diagnostic = w4c.inspect(rt, journal)
         except BaseException as exc:
             r.fail(r.phases[-1], "lifecycle", exc)
         finally:
@@ -483,4 +496,6 @@ class Fixture(Scenario):
                 if item:
                     r.fail("release" if item.phase == "release" else "ownership", item.check, item.error)
             r.enter("pending_release" if handle.record.pending_release else "released")
+        if streams:
+            r.diagnostic = w4c.finish(r, r.diagnostic or {})
         return r

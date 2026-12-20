@@ -79,6 +79,8 @@ class Leader:
 
     def send_signal(self, sig):
         self.received.append(sig.name)
+        if self.role == "sim" and self.rt.files.streams:
+            self.rt.seconds += .010  # virtual drain, join and final calibration
         self.returncode = 0
         if self.role == "record":
             self.rt.files.append("flush", "record.log", b"Recording stopped\n")
@@ -137,6 +139,9 @@ class Runtime(supervise.DiagnosticRuntime):
         for key in ("trace", "evidence"):
             new = Path(shadow[key])
             new.with_name(new.name.replace(RUN, old)).rename(new)
+        if files.streams:
+            from .w4c_fixture import ROUTES
+            shadow["writers"]["bridge_after_exec"][1:] = ROUTES
         plan = deepcopy(shadow)
         for name in ("evidence", "trace"):
             plan = decode(canonical(plan).replace(shadow[name].encode(),
@@ -227,7 +232,14 @@ class Runtime(supervise.DiagnosticRuntime):
             for name in ("trace", "evidence"):
                 raw = raw.replace(self.shadow[name].encode(), self.plan[name].encode())
             path.write_bytes(raw)
-        self.files.create("sim", PARTIAL, b"synthetic receiver\n")
+        header = b"synthetic receiver\n"
+        if self.files.streams:
+            from .w4c_fixture import HEADER
+            header = HEADER
+            sampler = tree.pose / "task/15"
+            sampler.mkdir()
+            (sampler / "comm").write_text("sampler\n")
+        self.files.create("sim", PARTIAL, header)
         self.files.create("sim", BINDINGS, tree.log.read_bytes())
         fd = tree.pose / "fd/3"
         fd.unlink()

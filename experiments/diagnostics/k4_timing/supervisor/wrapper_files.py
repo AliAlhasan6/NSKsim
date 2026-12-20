@@ -50,6 +50,8 @@ class Custody:
         self.directories = set(OWNED)
         self.locations = {}
         self.hashes = {}
+        self.streams = None
+        self.bulk = {}
         self._pending_writer = None
         self.prepared = self.supervising = self.stopping = False
         self.roles = []
@@ -84,7 +86,15 @@ class Custody:
             lease.verify(key)
             require(set(os.listdir(lease.fds[key])) == names, "unexpected contents " + key)
         for key in self.hashes:
-            self.read(key)
+            self.digest(key)
+
+    def digest(self, key):
+        if key in self.bulk:
+            from .w4c_fixture import stream_digest
+            digest = stream_digest(self, key)
+            require(digest == self.bulk[key] == self.hashes[key], "changed stream " + key)
+            return digest
+        return sha(self.read(key))
 
     def _register(self, key):
         parent, _, name = key.rpartition("/")
@@ -196,6 +206,8 @@ class Custody:
         os.replace(name, target, src_dir_fd=parent, dst_dir_fd=directory)
         for table in (lease.fds, lease.opened, lease.pins, self.hashes):
             table[dst] = table.pop(src)
+        if src in self.bulk:
+            self.bulk[dst] = self.bulk.pop(src)
         del self.locations[src]
         lease.record.paths.append(dst)
         if previous is not None:
@@ -212,6 +224,10 @@ class Custody:
         self._move(TEMP, ACQ)
 
     def finish_traces(self):
+        if self.streams:
+            from .w4c_fixture import export
+            export(self)
+            return
         self._move(PARTIAL, RECEIVER)
         for key in TRACES:
             self.create("trace", key, b"synthetic name only\n")
