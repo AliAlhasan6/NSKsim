@@ -165,7 +165,7 @@ receive times, decoded with rclpy, then decoded and reserialized with
 rosbags and compared ROS messages. Independently serialized padding bytes
 can differ. No ROS node, launch, playback or install was involved.
 
-## Final verification from repository root
+## W4c verification from repository root
 
 **621 passed, 0 failed, 0 errored, 0 skipped, 5 unavailable**. Count each
 test once on the final runs. The 585 suite cases comprise 37 W4c, 61
@@ -314,10 +314,94 @@ print(len(windows), 'verified windows, four D')
 PY
 ```
 
+## W4c.1 · Scientific evidence consistency
+
+On parent `bc35cfb9aa2a727dca412fdbe8e4ee9e77afe10a`, three fresh
+crossing rehearsals each completed W4b, passed every check and qualified
+with one crossing. Each mutation occurred before hashing and indexing.
+The [regressions](test_w4c.py) exercise the same producers under W4b.
+
+| Mutation | W4c.1 failing check |
+|---|---|
+| At 7 sim s, both pose triples use receive − 10 ms, 6 ms before E and 8 ms before P | `pose_publication` |
+| Shared final P spans cutoff + 3 to + 5 ms, while B begins at + 4 ms | `cutoff` |
+| Sample index 1000 ends in signed int32 −999 | `samples` |
+
+### Publication time
+
+The [fixture](w4c_fixture.py) sets publication to receive − 1,000 ns.
+Interpret this as the synthetic epoch time when the message becomes
+available for delivery. E records Gazebo emission, B records bridge
+receipt and [P precedes the ROS publish call](../bridge.patch). Relative
+to E, B is at +1 ms and P at +2 ms. Clock and pose arrive at +3 and
++4 ms respectively. Pose callback exit is at +2.5 ms, so the synthetic
+publication can follow callback exit. The verifier imposes no callback
+exit deadline or fixed transport delay on this field.
+
+Keep the integer receive, sim stamp and publication triples alongside
+the registered inputs. Match the extracted bytes exactly, including the
+NUL-padded pose key. Idle commands remain decoded only. Check each topic
+separately after decoding so chronology failures preserve measurable R10.
+Require positive publication no later than recorder receive, including
+for commands. For every pose and clock key, including clock-only keys,
+require publication strictly beyond the upper epoch bound from
+`Calibration.wall` for each corresponding monotonic E, B and P event.
+An unavailable bound, overlap or equality at that upper bound cannot
+prove the ordering. Equality with receive is allowed.
+
+The [TF broadcaster](../../../../ros2_ws/src/nsk_swarm/nsk_swarm/truth_odom_tf.py)
+consumes the bridged pose and preserves its sim stamp. Require matching
+TF publication after both the pose P upper bound and the synthetic pose
+publication. The recorder can receive pose independently of the broadcaster.
+There is no direct TF or command tap. The registered R10 interpolation,
+previous-newest rule and strict 0.2 s gate are unchanged.
+
+### Shared final calibration and sampler
+
+[Writer destruction](../probe.cc) takes a final monotonic / realtime /
+monotonic bracket before serializing each trace. In the shared pose bridge,
+reverse array destruction exports P (slot 2) before B (slot 1). Require
+join ≤ P start ≤ P end ≤ B start ≤ B end in monotonic ns. Retain both
+brackets in the cutoff report. Existing calibration validity, drain,
+cutoff proof and virtual teardown checks still apply. Independent processes
+have no new relative export order.
+
+[Service sampling](../receiver/bridge/service/service.cc) copies the task
+stat state character after the final closing parenthesis and space into
+the last signed int32 of each 48-byte record. Compare that integer directly
+to the represented Linux 6.8 `include/linux/sched.h` state alphabet
+`RSDTtXZPI` without masking or character conversion. The fixture emits
+`S`. A valid code establishes field encoding only. Thread identity,
+counters, cadence, coverage and shutdown evidence remain separate checks.
+
+### W4c.1 verification
+
+All three mutations now fail scientific qualification in the indicated
+domain. A fourth case sets a clock-only publication 1 ns after receive
+and fails `clock_publication`. Each retains a complete wrapper, passing
+integrity, 24,001 six-tap joins and R10 samples, and one 207.1 ms crossing
+with its tap evidence. Invalid sampler state leaves the dependent sequence
+check UNKNOWN. The unchanged W4b placeholders still fail qualification.
+
+| Fresh qualified fixture | Registered clocks | Pose joins | R10 samples | Crossings | Maximum age |
+|---|---:|---:|---:|---:|---:|
+| Ordinary | 120001 | 24000 | 24000 | 0 | 52.0 ms |
+| Crossing | 120001 | 24001 | 24001 | 1 | 207.1 ms |
+
+Reran the repository-root checks above. **631 passed, 0 failed, 0 errored,
+0 skipped, 5 unavailable**. The 47 W4c cases include all 37 originals,
+the disposable MCAP/CDR round trip among them, plus 10 new regressions.
+The other 548 suite cases and 36 offline fixture checks passed. The same
+five comparison IPC cases remain sandbox-limited. Both manifest digests
+above matched, all 1,501 historical entries and 16 comparison windows
+verified read-only, and all four D assessments remain UNKNOWN and ineligible.
+The 16 MiB stream, 96 checkpoint and 1 MiB ordinary member limits remain
+fixture bounds. This work makes no production capacity decision.
+
 ## Stop for independent ChatGPT Work review
 
 Review the synthetic evidence chain, limits and failure semantics at the
-local W4c commit. No W5 or W6 implementation, live observation, preflight,
+local W4c.1 commit. No W5 or W6 implementation, live observation, preflight,
 acquisition, retry or push follows. Before any future production decision
 Work must resolve at least the following prerequisites.
 
@@ -329,6 +413,9 @@ Work must resolve at least the following prerequisites.
   thread inventories, all-topic service traffic, cutoff occupancy, shutdown
   tails, calibration and export order. Agree how incomplete cases and
   durable evidence will be retained and independently verified.
+* W5 must establish real recorder `publish_time` provenance, clock domain,
+  precision, fallback behavior and relation to the taps. Confirm the
+  deployed kernel's task-state contract and production compatibility.
 * Establish recorder-produced MCAP, rosbag2 read order, multi-transform
   TF filtering, full extraction and bag-health equivalence on representative
   data. The four-message round trip cannot certify the production recorder,

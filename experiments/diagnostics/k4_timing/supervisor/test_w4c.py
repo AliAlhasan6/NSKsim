@@ -77,6 +77,76 @@ class Lifecycle(unittest.TestCase):
         self.assertGreater(obs["recv_exposure_ns"][1], obs["recv_exposure_ns"][0])
         self.assertEqual(len(event["clock_bracket_ns"]), 2)
 
+    def rejected_crossing(self, name, producer, domain, reason):
+        # Mutate producer output before W4b hashes and indexes the streams.
+        with patch.object(gen, name, producer):
+            r, d = self.run_case(profile="crossing")
+        self.assertTrue(r.complete, r.failures)
+        self.assertFalse(d["qualified"])
+        checks = d["checks"]
+        self.assertEqual([k for k, v in checks.items() if v[0] == "FAIL"], [domain])
+        self.assertIn(reason, checks[domain][1])
+        for key in ("integrity", "window", "traces", "r10", "release"):
+            self.assertEqual(checks[key], ["PASS"])
+        obs = d["observations"]
+        age = obs["r10"]
+        self.assertTrue(age["available"])
+        self.assertEqual((obs["six_tap_joins"], age["samples"], age["crossings"]), (24001, 24001, 1))
+        self.assertAlmostEqual(age["maximum_age_ms"], 207.1)
+        self.assertEqual(age["observed_crossings"][0]["taps"].keys(), set(w4c.TAPS))
+
+    def changed_publication(self, topic, target, delta, reason):
+        original = gen.records
+        key = window.TOPICS[topic]
+        hits = []
+
+        def records(crossing, extracted):
+            for chunk in original(crossing, extracted):
+                if extracted:
+                    k, recv, stamp, pub = struct.unpack("<5sqqq", chunk)
+                    if k == key.encode().ljust(5, bytes(1)) and stamp == target:
+                        chunk = struct.pack("<5sqqq", k, recv, stamp, recv+delta)
+                        hits.append("extracted")
+                elif chunk.startswith(topic.encode()+b","):
+                    fields = chunk.split(b",")
+                    if int(fields[2]) == target:
+                        fields[3] = str(int(fields[1])+delta).encode()
+                        chunk = b",".join(fields)
+                        hits.append("decoded")
+                yield chunk
+
+        self.rejected_crossing("records", records, key+"_publication", reason)
+        self.assertCountEqual(hits, ["decoded", "extracted"])
+
+    def test_matching_pose_publication_before_emission(self):
+        self.changed_publication("/model/robot_4/pose", 7*NS, -10*MS, "pose-E")
+
+    def test_matching_clock_only_publication_after_receive(self):
+        self.changed_publication("/clock", 7010*MS, 1, "after receive")
+
+    def test_shared_final_calibrations_overlap(self):
+        original = gen.trace
+
+        def trace(name):
+            t = gen.CUT + 3*MS
+            for chunk in original(name):
+                if name.endswith("pose-P-12.csv") and chunk.startswith(f"C,{t},".encode()):
+                    chunk = f"C,{t},{t+gen.OFFSET+1500000},{t+2000000}\n".encode()
+                yield chunk
+
+        self.rejected_crossing("trace", trace, "cutoff", "P calibration must finish")
+
+    def test_negative_sampler_state(self):
+        original = gen.service
+
+        def service(name):
+            for i, chunk in enumerate(original(name)):
+                if name == "samples.bin" and i == 1000:
+                    chunk = chunk[:-4] + struct.pack("<i", -999)
+                yield chunk
+
+        self.rejected_crossing("service", service, "samples", "invalid sampler state -999")
+
     def test_placeholders_never_qualify(self):
         r, d = self.run_case()
         self.assertTrue(r.complete)
@@ -283,6 +353,16 @@ class Registered(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     window.coverage(bad, bounds, key)
 
+    def test_exact_publication_triples(self):
+        recv = 2**54 + 1
+        line = f"/clock,{recv},20,{recv-1},,\n"
+        raw = struct.pack("<5sqqq", b"clock", recv, 20, recv-1)
+        rows = window.decode(StringIO(line), BytesIO(raw))
+        self.assertEqual(rows["timestamps"]["clock"], [(recv, 20, recv-1)])
+        mismatch = struct.pack("<5sqqq", b"clock", recv, 20, recv)
+        with self.assertRaisesRegex(ValueError, "extraction disagreement"):
+            window.decode(StringIO(line), BytesIO(mismatch))
+
     def test_frame_extraction_and_receive_order(self):
         frame = "/tf,100,20,90,robot_4/odom,robot_4/base_footprint\n"
         raw = struct.pack("<5sqqq", b"tf4", 100, 20, 90)
@@ -434,6 +514,23 @@ class Streams(unittest.TestCase):
             with self.assertRaises(ValueError):
                 streams.callbacks(path, 12, self.limits)
 
+    def sample_states(self, states):
+        path = self.folder/"samples.bin"
+        starts = range(MS, (1+11*len(states))*MS, 11*MS)
+        limits = dict(self.limits, drained=NS, counts={"S": len(states)})
+        path.write_bytes(b"".join(struct.pack("<5qii", t, t+1000, i, i, i, 12, state)
+                                  for i, (t, state) in enumerate(zip(starts, states, strict=True))))
+        with patch.object(streams, "SAMPLES", starts):
+            return streams.samples(path, 12, limits)
+
+    def test_represented_linux_task_states(self):
+        self.assertEqual(self.sample_states(b"RSDTtXZPI")["median_gap_ns"], 11*MS)
+
+    def test_invalid_task_state_encodings(self):
+        for state in (-999, -1, 0, 10, 32, ord("?"), ord("s"), 128, 255, 256+ord("S"), 2**31-1):
+            with self.subTest(state=state), self.assertRaisesRegex(ValueError, "invalid sampler state"):
+                self.sample_states([ord("S"), state, ord("R")])
+
     def test_missing_interior_sample_with_consistent_counts(self):
         path = self.folder/"samples.bin"
         starts = range(MS, 70*MS, 11*MS)
@@ -463,6 +560,38 @@ class Streams(unittest.TestCase):
                 writers[key] = streams.writer(path, stream, stage, pid)
         return writers
 
+    def test_publication_calibration_boundaries(self):
+        writers = self.writers()
+        for key in ("clock", "pose"):
+            for stage, t in zip("EBP", (20, 40, 60)):
+                writers[key+"-"+stage].events = [(0, 50*MS, t)]
+            p = writers[key+"-P"]
+            low, high = p.cal.wall(60)
+            self.assertLess(low, high)
+            for pub in (low-1, low, high-1, high):
+                with self.subTest(key=key, pub=pub), self.assertRaisesRegex(ValueError, key+"-P"):
+                    streams.publication(key, {key: [(high+10, 50*MS, pub)]}, writers)
+            valid = {key: [(high+1, 50*MS, high+1)]}
+            streams.publication(key, valid, writers)
+            p.events = [(0, 50*MS, 101)]
+            with self.assertRaisesRegex(ValueError, key+"-P"):
+                streams.publication(key, valid, writers)
+
+    def test_downstream_tf_and_untraced_command_publications(self):
+        pose = self.writers()["pose-P"]
+        pose.events = pose.events[:1]
+        pub = gen.OFFSET+30
+        rows = dict(pose=[(pub+5, 50*MS, pub)], tf4=[(pub+7, 50*MS, pub+1)])
+        # TF publication may precede the recorder's receipt of pose.
+        streams.publication("tf4", rows, {"pose-P": pose})
+        for key, t in [(50*MS, pub-1), (50*MS, pub), (51*MS, pub+1)]:
+            with self.assertRaisesRegex(ValueError, "matching pose"):
+                streams.publication("tf4", dict(rows, tf4=[(pub+7, key, t)]), {"pose-P": pose})
+        streams.publication("cmd", {"cmd": [(50, 0, 50)]}, {})
+        for t in (-1, 0, 51):
+            with self.assertRaisesRegex(ValueError, "publication"):
+                streams.publication("cmd", {"cmd": [(50, 0, t)]}, {})
+
     def test_join_equivalence_and_causal_order(self):
         # Include every required clock-only stamp for the short test window.
         writers = self.writers()
@@ -489,6 +618,23 @@ class Streams(unittest.TestCase):
         writers["clock-B"].events.pop(1)
         with self.assertRaisesRegex(ValueError, "gap"):
             join()
+
+    def test_shared_final_bracket_order(self):
+        writers = self.writers()
+
+        def proof(start, end, b_start, first=1):
+            for key, x, y in (("pose-P", start, end), ("pose-B", b_start, b_start+1)):
+                writers[key].cal = verify.Calibration([(first, gen.OFFSET+first, first),
+                                                       (x, gen.OFFSET+x, y)])
+            return streams.cutoff(writers, self.limits, self.bounds)
+
+        for end in (95, 100):
+            self.assertEqual(proof(85, end, 100)["shared_brackets_ns"], [[85, end], [100, 101]])
+        for args, reason in [((95, 101, 100), "must finish"), ((100, 101, 95), "must finish"),
+                             ((84, 90, 100), "premature"), ((95, 94, 100), "invalid calibration"),
+                             ((95, 96, 100, 81), "cutoff not proven")]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, reason):
+                proof(*args)
 
     def test_cutoff_proof_and_shared_final_calibration(self):
         writers = self.writers()

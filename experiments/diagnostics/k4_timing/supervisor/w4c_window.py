@@ -23,6 +23,9 @@ def seconds(stamp):
 def decode(stream, extracted):
     """Compare every relevant log/header/publish triple in traversal order."""
     rows = {name: [] for name in TOPICS.values()}
+    # Keep exact epoch ns alongside the registered health inputs. Chronology
+    # is assessed separately so a bad publication cannot hide a measured age.
+    rows["timestamps"] = {name: [] for name in TOPICS.values()}
     prev = 0
     triple = struct.Struct("<5sqqq")
     for topic, recv, stamp, pub, a, b in csv.reader(stream):
@@ -30,7 +33,8 @@ def decode(stream, extracted):
         recv, stamp, pub = int(recv), int(stamp), int(pub)
         require(prev < recv, "receive order")
         prev = recv
-        require(0 < pub <= recv and stamp >= 0, "timestamp")
+        require(stamp >= 0, "timestamp")
+        rows["timestamps"][key].append((recv, stamp, pub))
         if key == "cmd":
             v, w = float(a), float(b)
             require(stamp == 0 and math.isfinite(v) and math.isfinite(w), "command")

@@ -11,6 +11,8 @@ from .w4c_fixture import OFFSET, SAMPLES, SPEC
 from .w4c_window import coverage, grid
 
 CAP = SPEC["capacities"]
+# Field 3 of Linux task stat for the represented kernel (task_state_to_char).
+TASK_STATES = frozenset(b"RSDTtXZPI")
 
 
 def writer(path, stream, stage, pid):
@@ -23,6 +25,26 @@ def writer(path, stream, stage, pid):
     require(all(a[1] < b[1] for a, b in pairwise(w.events)), "duplicate stamp or reset")
     require(all(s >= 0 and w.cal.wall(t) for _, s, t in w.events), "unbounded trace event")
     return w
+
+
+def publication(key, timestamps, writers):
+    """Prove synthetic publication order in epoch ns, independently per topic."""
+    rows = timestamps[key]
+    for recv, stamp, pub in rows:
+        require(0 < pub <= recv, f"invalid publication or after receive at {stamp}")
+    if key == "cmd":
+        return
+    if key == "tf4":
+        # The TF broadcaster consumes pose, independently of recorder receipt.
+        for (_, stamp, pub), (_, source, prior) in zip(rows, timestamps["pose"], strict=True):
+            require(stamp == source and prior < pub, f"TF not after matching pose at {stamp}")
+    stream, stages = ("pose", "P") if key == "tf4" else (key, verify.STAGES)
+    for stage in stages:
+        tap = writers[stream+"-"+stage]
+        for (_, stamp, pub), (_, source, t) in zip(rows, tap.events, strict=True):
+            require(stamp == source, f"publication key mismatch at {stamp}")
+            wall = tap.cal.wall(t)
+            require(wall and wall[1] < pub, f"publication not proven after {stream}-{stage} at {stamp}")
 
 
 def joined(writers, rows, bounds, report):
@@ -144,6 +166,7 @@ def samples(path, reader, limits):
         require(tid == reader and 0 < x <= y <= limits["drained"] and end <= x
                 and all(a <= b for a, b in zip(counters, (cpu, wait, slices))),
                 "sampler target, counters or order")
+        require(state in TASK_STATES, f"invalid sampler state {state} at {x}")
         starts.append(x)
         counters, end = (cpu, wait, slices), y
     gaps = [b-a for a, b in pairwise(starts)]
@@ -182,9 +205,12 @@ def cutoff(writers, limits, bounds):
     e, = [t for _, k, t in writers["clock-E"].events if k == bounds["sim_hi_ns"]]
     require(e < cut, "cutoff before ending emission")
     p, b = [writers["pose-"+stage].cal for stage in "PB"]
-    require(limits["joined"] <= p.pairs[-1][0] <= b.pairs[-1][0], "premature shared calibration")
+    p_start, _, p_end = p.pairs[-1]
+    b_start, _, b_end = b.pairs[-1]
+    require(limits["joined"] <= p_start, "premature shared calibration")
+    require(p_end <= b_start, "shared P calibration must finish before or at B start")
     proof = [cal.wall(cut) for cal in (p, b)]
     require(all(pair and bounds["end_receive_ns"] < pair[0] for pair in proof),
             "cutoff not proven beyond window")
     return dict(ending_emission_ns=e, cutoff_wall_bounds_ns=proof,
-                shared_final_ns=[p.pairs[-1][0], b.pairs[-1][0]])
+                shared_final_ns=[p_start, b_start], shared_brackets_ns=[[p_start, p_end], [b_start, b_end]])

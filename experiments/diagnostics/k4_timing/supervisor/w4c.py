@@ -12,9 +12,10 @@ from .w4c_fixture import DECODED, EXTRACT, OFFSET, ROUTES, SPEC, STREAMS
 from .wrapper_runtime import ORDER, Runtime, w1
 
 TAPS = tuple(s+"-"+k for s in ("pose", "clock") for k in "EBP")
+PUBLICATIONS = {name: name+"_publication" for name in window.TOPICS.values()}
 DOMAINS = ("custody", "integrity", "acquisition", "recorder", "processes", "bindings", "shutdown",
-           "decoded", "window", "timeline", "r10", *TAPS, "traces", "boundary", "receiver", "footer",
-           "callbacks", "samples", "sequence", "cutoff", "terminal")
+           "decoded", "window", "timeline", "r10", *PUBLICATIONS.values(), *TAPS, "traces",
+           "boundary", "receiver", "footer", "callbacks", "samples", "sequence", "cutoff", "terminal")
 
 
 def provenance(rt, journal):
@@ -140,9 +141,7 @@ def waits(rt):
 def timeline(r, rows, limits, writers):
     start = round(r.record["goal1_epoch"] * window.NS)
     stop = round(r.record["stop_epoch"] * window.NS)
-    require(all(start <= data[0][0] <= data[-1][0] <= stop
-                for name, data in rows.items() if name != "cmd")
-            and all(start <= round(t*window.NS) <= stop for t, _, _ in rows["cmd"]),
+    require(all(start <= data[0][0] <= data[-1][0] <= stop for data in rows["timestamps"].values()),
             "outside recorder interval")
     final = r.space[-1]
     require(final["phase"] == "teardown" and final["epoch_ns"] - final["start_ns"] == OFFSET
@@ -213,6 +212,9 @@ def inspect(rt, journal):
                 writers[key] = w
                 counts[key] = dict(events=w.attempted, pairs=len(w.cal.pairs), drops=w.dropped,
                                    calibration_drops=w.cal_dropped)
+    if rows:
+        for key, domain in PUBLICATIONS.items():
+            check(domain, streams.publication, key, rows["timestamps"], writers)
     if bounds and len(writers) == 6:
         details["six_tap_joins"] = check("traces", streams.joined, writers, rows, bounds, counts)
         if details["six_tap_joins"] and details["r10"]:
