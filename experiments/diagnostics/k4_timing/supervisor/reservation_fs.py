@@ -119,11 +119,14 @@ class _Lease:
         self._owners = {}
         self.payload = None
         self.evidence = None
+        self.wrapper = None
 
     def location(self, key):
         if key == ".":
             return self.arena.root, None
-        if self.evidence is not None and key in self.evidence.members:
+        if self.wrapper is not None and key in self.wrapper.locations:
+            parent, name = self.wrapper.locations[key]
+        elif self.evidence is not None and key in self.evidence.members:
             from .evidence import NAMES
             require(key in NAMES, "unexpected evidence name")
             parent, name = "evidence", key
@@ -139,7 +142,9 @@ class _Lease:
 
     def verify(self, key):
         info = self.stat(key)
-        private(info, key in PARENTS + OWNED, self.arena.device)
+        directory = key in PARENTS + OWNED or (
+            self.wrapper is not None and key in self.wrapper.directories)
+        private(info, directory, self.arena.device)
         pin = self.pins[key]
         require(os.path.samestat(info, pin), key + " replaced")
         if key in LOCKS or key == MARKER:
@@ -303,6 +308,11 @@ class _Lease:
                 if self.arena.marker == "unknown":
                     self.arena.marker = self.record.marker = "occupied"
                 errors.append((MARKER, ValueError("marker occupied")))
+        if self.wrapper is not None:
+            from .wrapper_files import Custody
+            require(type(self.wrapper) is Custody and self.evidence is None, "invalid wrapper custody")
+            check("outputs", lambda _: self.wrapper.audit())
+            return errors
         for key in ("bag", "report", *OWNED):
             check(key, self.empty if key in self.fds else self.absent)
         return errors

@@ -188,9 +188,13 @@ def check_source(snapshot):
 
 def translate(snapshot, binding, previous=None):
     """Project only observed candidates and births into shutdown.audit's input shape."""
+    return _translate(snapshot, binding, previous, MAX_SNAPSHOTS)
+
+
+def _translate(snapshot, binding, previous, sample_limit):
     check_source(snapshot)
     samples, failure = snapshot["samples"], snapshot["failure"]
-    require(type(samples) is list and 0 < len(samples) <= MAX_SNAPSHOTS, "W1 sample bound")
+    require(type(samples) is list and 0 < len(samples) <= sample_limit, "W1 sample bound")
     end = None
     for sample in samples:
         start = sample["start_ns"]

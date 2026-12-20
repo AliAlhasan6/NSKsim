@@ -247,14 +247,17 @@ class _Reservation:
             return self.release()
 
     def revalidate(self):
+        return self if self._recheck() else self.release()
+
+    def _recheck(self):
+        """Refresh under both locks without deciding when the wrapper releases."""
         require(not self._released, "released reservation")
         try:
             self._refresh("continuity")
-            if self._audit():
-                return self
+            return self._audit()
         except BaseException as exc:
             self.record.fail("continuity", exc)
-        return self.release()
+            return False
 
     @property
     def handoff(self):
