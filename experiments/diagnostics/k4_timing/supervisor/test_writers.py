@@ -17,7 +17,7 @@ from publishers import BEFORE_EXPLORE
 from writers import (Writers, _Audit, SIM, POSE, CLOCK, CLOCK_ROUTE, POSE_ROUTE,
                      contract, launch_flags)
 from experiments.diagnostics.k4_timing.supervisor.writer_proc import (
-    Difference, Linux, MAX_LINE, REQUIRED, bindings)
+    Difference, Linux, MAX_BINDING_SOURCES, MAX_LINE, REQUIRED, bindings)
 
 PIDS = {SIM: 11, POSE: 12, CLOCK: 13}
 LEADER = 10
@@ -122,8 +122,9 @@ class Tree(Linux):
         (self.pose / "fd/3").symlink_to(self.partial)
         (self.pose / "fdinfo/3").write_text("flags:\t0100001\n")
         self.log = Path(plan["evidence"]) / "bindings.12"
+        transport = objects[POSE]["libgz-transport13"]["path"]
         self.log.write_text("".join(
-            f"  12:\tbinding file {root}/libgz-transport13.so.13 [0] to {argv[POSE][0]} [0]: "
+            f"  12:\tbinding file {transport} [0] to {argv[POSE][0]} [0]: "
             f"normal symbol `{symbol}'\n" for symbol in sorted(REQUIRED)))
 
     def fingerprint(self, path):
@@ -174,7 +175,8 @@ class BindingTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.lib = Path(tmp.name).resolve() / "libgz-transport13.so.13"
+        self.lib = Path(tmp.name).resolve() / "libgz-transport13.so.d/libgz-transport13.so.13.6.0"
+        self.lib.parent.mkdir()
         self.lib.touch()
         self.base = b"".join(self.line(symbol) for symbol in sorted(REQUIRED))
         self.other = self.line("read", source="other", target="libc")
@@ -187,19 +189,24 @@ class BindingTest(unittest.TestCase):
         return bindings(BytesIO(self.base + extra), 12, self.lib, "bridge")
 
     def test_unrelated_records(self):
+        source = self.lib.with_name("other.so")
+        source.touch()
+        self.assertFalse(source.samefile(self.lib))
         other = (self.other + b"  12:\tcalling init: " + bytes(self.lib) + b"\n"
                  + b"  12:\ttrying file=/tmp/bindings/libgz-transport13.so.notes\n"
-                 + self.line("zmq_send", source="other", target=self.lib)
-                 + self.line("zmq_send", source="libgz-transport13.so.d/other")
+                 + self.line("zmq_send", source=source, target=self.lib)
+                 + self.line("zmq_send", source=source, pid=13, target="other")
                  + self.line("read", target="libc")[:-1] + b" [GLIBC_2.2.5]\n"
                  + self.line("_ZTVN10__cxxabiv1E", target="libstdc++")
                  + b"\xff loader text\n")
         self.assertEqual(self.parse(other), sorted(REQUIRED))
 
     def test_duplicate_identity_after_quorum(self):
-        alias = self.lib.with_suffix(".alias")
-        alias.symlink_to(self.lib)
+        alias = self.lib.with_name("libgz-transport13.so.13")
+        alias.symlink_to(self.lib.name)
         self.assertEqual(self.parse(self.line(source=alias)), sorted(REQUIRED))
+        via_link = self.base.replace(bytes(self.lib), bytes(alias))
+        self.assertEqual(bindings(BytesIO(via_link), 12, self.lib, "bridge"), sorted(REQUIRED))
         alternate = self.lib.with_suffix(".14")
         alternate.touch()
         for field, line in (("binding PID", self.line(pid=13)),
@@ -210,6 +217,66 @@ class BindingTest(unittest.TestCase):
                     self.parse(line)
                 with self.assertRaisesRegex(Difference, "Transport binding"):
                     self.parse(self.other[:-1] + line)
+
+    def test_unapproved_aliases(self):
+        symbolic = self.lib.with_name("other.so")
+        symbolic.symlink_to(self.lib)
+        hard = self.lib.with_name("hard.so")
+        hard.hardlink_to(self.lib)
+        lookalike = self.lib.with_name("libgz-transport13.so.alias")
+        lookalike.symlink_to(self.lib.name)
+        for alias in (symbolic, hard, lookalike):
+            with self.subTest(alias=alias.name):
+                self.assertTrue(alias.samefile(self.lib))
+                for field, change in (("binding PID", dict(pid=13)),
+                                      ("ZeroMQ provider", dict(target="wrong")),
+                                      ("Transport object", {})):
+                    with self.assertRaisesRegex(Difference, field):
+                        self.parse(self.line(source=alias, **change))
+                sole = self.base.replace(self.line(), self.line(source=alias))
+                self.assertNotEqual(sole, self.base)
+                with self.assertRaisesRegex(Difference, "Transport object"):
+                    bindings(BytesIO(sole), 12, self.lib, "bridge")
+
+    def test_unsafe_sources(self):
+        root = self.lib.parent
+        broken, loop, pipe = (root / name for name in ("broken", "loop", "fifo"))
+        broken.symlink_to("missing")
+        loop.symlink_to(loop)
+        os.mkfifo(pipe)
+        alternate = root / "copy-libgz-transport13.so.13"
+        alternate.touch()
+        outside = root.parent / "other.so"
+        outside.touch()
+        for source in ("other", broken, loop, pipe, root / "missing", root / "..",
+                       outside, root / "../other.so", alternate):
+            with self.subTest(source=source), self.assertRaises(Difference):
+                self.parse(self.line(source=source))
+
+    def test_source_limit(self):
+        extra = []
+        for i in range(MAX_BINDING_SOURCES):
+            source = self.lib.with_name(f"other{i}.so")
+            source.touch()
+            extra.append(self.line(source=source))
+        self.assertEqual(self.parse(b"".join(extra[:-1])), sorted(REQUIRED))
+        with self.assertRaisesRegex(Difference, "binding sources"):
+            self.parse(b"".join(extra))
+
+    def test_source_disappears_during_read(self):
+        other = self.lib.with_name("other.so")
+        other.touch()
+
+        class ChangingStream(BytesIO):
+            def readline(self, limit):
+                line = super().readline(limit)
+                if not line:
+                    other.unlink()
+                return line
+
+        raw = self.base + self.line(source=other)
+        with self.assertRaisesRegex(Difference, "binding source"):
+            bindings(ChangingStream(raw), 12, self.lib, "bridge")
 
     def test_interleaving(self):
         good = self.line()
@@ -445,6 +512,70 @@ class WriterTest(unittest.TestCase):
     def test_binding_owner(self):
         self.replace(self.src.log, "12:", "14:")
         self.reject("binding PID")
+
+    def append_duplicate(self, source, field=None):
+        lib = self.root / "libgz-transport13.so.13"
+        line = next(row for row in self.src.log.read_bytes().splitlines(keepends=True)
+                    if b"zmq_poll" in row)
+        self.assertIn(bytes(lib), line)
+        if field == "binding PID":
+            line = line.replace(b"12:", b"13:")
+        elif field == "ZeroMQ provider":
+            line = line.replace(b"passive", b"wrong")
+        with self.src.log.open("ab") as stream:
+            stream.write(line.replace(bytes(lib), bytes(source)))
+
+    def reject_alias(self, field, initial):
+        lib = self.root / "libgz-transport13.so.13"
+        alias = self.root / "other.so"
+        alias.symlink_to(lib)
+        self.assertTrue(alias.samefile(lib))
+        self.assertEqual(alias.resolve(strict=True), lib)
+        if not initial:
+            self.assertEqual(self.audit.identify(), PIDS)
+        before = self.audit.evidence
+        self.append_duplicate(alias, field)
+        failure = self.reject(field, initial=initial)
+        self.assertEqual(failure["phase"], "identify" if initial else "continuity")
+        self.assertEqual(self.reject(field, initial=False), failure)
+        for key in ("bindings", "binding_history"):
+            self.assertEqual(self.audit.evidence.get(key), before.get(key))
+
+    def test_alias_pid_identification(self):
+        self.reject_alias("binding PID", initial=True)
+
+    def test_alias_provider_identification(self):
+        self.reject_alias("ZeroMQ provider", initial=True)
+
+    def test_alias_pid_continuity(self):
+        self.reject_alias("binding PID", initial=False)
+
+    def test_alias_provider_continuity(self):
+        self.reject_alias("ZeroMQ provider", initial=False)
+
+    def test_unrelated_source_replaced_unchanged_log(self):
+        source = self.root / "other.so"
+        source.touch()
+        self.append_duplicate(source, "binding PID")
+        self.assertEqual(self.audit.identify(), PIDS)
+        self.audit.continuity()
+        history = self.audit.evidence["binding_history"]
+        replacement = self.root / "replacement"
+        replacement.symlink_to(self.root / "libgz-transport13.so.13")
+        replacement.replace(source)
+        self.reject("binding source stable", initial=False)
+        self.assertEqual(self.audit.evidence["binding_history"], history)
+
+    def test_unrelated_source_replaced_changed_log(self):
+        source = self.root / "other.so"
+        source.touch()
+        self.append_duplicate(source)
+        self.audit.identify()
+        replacement = self.root / "replacement"
+        replacement.touch()
+        replacement.replace(source)
+        self.append_duplicate(source)
+        self.reject("binding source stable", initial=False)
 
     def test_receiver_partial(self):
         self.src.partial.with_name("receiver-other").touch()

@@ -150,7 +150,6 @@ class Review(unittest.TestCase):
                 self.assertEqual(Path(plan[key]).parent, root if key == "evidence" else root / "traces")
                 Path(plan[key]).mkdir()
             transport = plan["writers"]["loader"]["shared"]["resolved"]["libgz-transport13"]
-            (root / "libgz-transport13.so.13").symlink_to(transport["path"])
             tree = Tree(root, plan)
             tree.fingerprint = src.Inputs().elf
             rt = Offline(root)
@@ -158,6 +157,7 @@ class Review(unittest.TestCase):
             rt.children["sim"] = rt.handle(plan["commands"]["sim"])
             self.assertEqual(audit.identify(), PIDS)
             self.assertIsNone(audit.continuity())
+            self.assertEqual(audit.evidence["bindings"]["transport"], transport["path"])
             self.assertEqual(audit.evidence["source"], "synthetic")
             self.assertIs(plan["review_only"], True)
 

@@ -76,13 +76,54 @@ REQUIRED = {"zmq_ctx_new", "zmq_poll", "zmq_socket", "zmq_msg_recv"}
 BINDING = re.compile(
     rb"\s*(\d+):\s+binding file (\S+) \[0\] to (\S+) \[0\]: normal symbol `(zmq_\w+)'")
 MAX_LINE = 64 * 1024
+MAX_BINDING_SOURCES = 64
 BINDING_HINT = re.compile(rb"binding\b|\bfile[ \t]|\bsymbol\b| \[\d+\] to|(?:^|[ \t`])zmq_")
 RECORD = re.compile(
     rb"[ \t]*(\d+):[ \t]+binding file ([^\x00-\x20\x7f]+) \[0\] to "
     rb"([^\x00-\x20\x7f]+) \[0\]: normal symbol `([\w.$]+)'(?: \[([\w.]+)\])?\n")
 
 
-def bindings(stream, pid, transport, provider):
+def _source_stat(path):
+    try:
+        return path.lstat()
+    except OSError:
+        raise Difference("binding source", "available", "unavailable") from None
+
+
+def _stable_sources(sources):
+    for path, before in sources.items():
+        check("binding source stable", True, stamp(_source_stat(path)) == before)
+
+
+def _classify_source(raw, transport, sources):
+    """Only inspect direct children of the trusted Transport directory."""
+    if raw == bytes(transport):
+        return "approved"
+    parent, _, name = raw.rpartition(b"/")
+    check("Transport object", True, parent == bytes(transport.parent)
+          and name not in (b"", b".", b".."))
+    path = transport.parent / os.fsdecode(name)
+    if path not in sources and len(sources) >= MAX_BINDING_SOURCES:
+        raise Difference("binding sources", MAX_BINDING_SOURCES, "too many")
+    info = _source_stat(path)
+    current = stamp(info)
+    check("binding source stable", True, sources.setdefault(path, current) == current)
+    if stat.S_ISLNK(info.st_mode):
+        # Match the direct SONAME link selected by W2. Never follow link text.
+        check("Transport object", True, os.readlink(path) in (transport.name, str(transport)))
+        return "approved" if name == b"libgz-transport13.so.13" else "alias"
+    check("binding source regular", True, stat.S_ISREG(info.st_mode))
+    if current["file_id"] == sources[transport]["file_id"]:
+        return "alias"
+    check("Transport object", False, b"libgz-transport" in name)
+    return "unrelated"
+
+
+def bindings(stream, pid, transport, provider, *, sources=None):
+    if sources is None:
+        sources = {}
+    expected = stamp(regular(transport))
+    check("Transport object", True, sources.setdefault(transport, expected) == expected)
     symbols = set()
     while line := stream.readline(MAX_LINE + 1):
         if len(line) > MAX_LINE or not line.endswith(b"\n"):
@@ -100,16 +141,18 @@ def bindings(stream, pid, transport, provider):
         if not match:
             raise Difference("Transport binding", "complete record", "malformed")
         owner, lib, target, symbol, version = match.groups()
-        if not lib.rsplit(b"/", 1)[-1].startswith(b"libgz-transport13.so"):
-            continue
         if not symbol.startswith(b"zmq_"):
+            continue
+        source = _classify_source(lib, transport, sources)
+        if source == "unrelated":
             continue
         if version or not re.fullmatch(rb"zmq_\w+", symbol):
             raise Difference("Transport binding", "unversioned ZeroMQ symbol", "malformed")
         check("binding PID", pid, int(owner))
-        check("Transport object", True, Path(os.fsdecode(lib)).resolve(strict=True) == transport)
         check("ZeroMQ provider", True, os.fsdecode(target) == provider)
+        check("Transport object", "approved", source)
         symbols.add(symbol.decode("ascii"))
+    _stable_sources(sources)
     check("missing ZeroMQ symbols", [], sorted(REQUIRED - symbols))
     return sorted(symbols)
 
@@ -229,13 +272,20 @@ class Linux:
             check("bindings file", previous["stat"]["file_id"], before["file_id"])
             check("bindings truncated", False, before["size"] < previous["stat"]["size"])
             if before == previous["stat"]:
+                _stable_sources(self._binding_sources)
                 return previous
         provider = objects["exe"]["path"]
-        transport = Path(objects["libgz-transport13"]["path"])
+        obj = objects["libgz-transport13"]
+        transport = Path(obj["path"])
+        # Keep classification dependencies private to this audit. Publish no
+        # loader-supplied paths and never replace the cache on a failed read.
+        sources = self._binding_sources.copy() if previous else {
+            transport: {key: obj[key] for key in ("file_id", "size", "ctime_ns")}}
         with path.open("rb") as stream:
             check("bindings opened", before, stamp(os.fstat(stream.fileno())))
-            symbols = bindings(stream, pid, transport, provider)
+            symbols = bindings(stream, pid, transport, provider, sources=sources)
         check("bindings stable", before, stamp(regular(path)))
         if previous:
             check("lost bindings", [], sorted(set(previous["symbols"]) - set(symbols)))
+        self._binding_sources = sources
         return dict(stat=before, symbols=symbols, transport=str(transport), provider=provider)
