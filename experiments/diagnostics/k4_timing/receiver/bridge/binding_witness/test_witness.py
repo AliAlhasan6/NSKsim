@@ -6,6 +6,7 @@ import unittest
 
 from inventory import caller, NAMES
 from qualify import build, execute
+from report import summarize
 from verify import EVENT, HEADER, Event, assess, digest, review
 
 
@@ -152,6 +153,96 @@ class Witness(unittest.TestCase):
         (self.root / "receipt.json").write_bytes(b"{}")
         with self.assertRaisesRegex(ValueError, "detached parent digest"):
             review(self.root, digest(b"other"))
+
+    def measurement(self, cpu=None, overlap=None, **usage):
+        """Mutate copies only, including the corresponding local hashes."""
+        raw, output = self.raw, self.output
+        if cpu is not None:
+            fields = output.split()
+            fields[4] = str(cpu).encode()
+            output = b" ".join(fields) + b"\n"
+        if overlap is not None:
+            header = list(HEADER.unpack_from(raw))
+            header[-2] = overlap
+            raw = HEADER.pack(*header) + raw[HEADER.size:]
+        row = dict(self.row, output=digest(output), journal=digest(raw), **usage)
+        return assess(row, raw, output, self.local, "on")
+
+    def test_original_measurement(self):
+        r = self.measurement()
+        self.assertEqual(r["failures"], [])
+        self.assertEqual(r["metrics"]["cpu"], int(self.output.split()[4]))
+        self.assertEqual(r["metrics"]["process_cpu"],
+                         round(1e9 * (self.row["user"] + self.row["system"])))
+
+    def test_resealed_one_second_against_38339_us(self):
+        r = self.measurement(1_000_000_000, user=0.036322, system=0.0020169999999999997)
+        self.assertEqual(r["metrics"]["process_cpu"], 38_339_000)
+        self.assertEqual(r["failures"], ["workload CPU exceeds process CPU"])
+
+    def test_workload_below_total(self):
+        for system in (0.002017, 2017 * 1e-6):
+            r = self.measurement(38_338_999, user=0.036322, system=system)
+            self.assertEqual(r["failures"], [])
+            self.assertEqual(r["metrics"]["process_cpu"], 38_339_000)
+
+    def test_wait_rounding_boundary(self):
+        for cpu in (38_339_000, 38_340_998, 38_341_000):
+            with self.subTest(cpu=cpu):
+                r = self.measurement(cpu, user=0.036322, system=0.002017)
+                self.assertEqual(r["failures"], [])
+
+    def test_excess_one_ns(self):
+        r = self.measurement(38_341_001, user=0.036322, system=0.002017)
+        self.assertEqual(r["failures"], ["workload CPU exceeds process CPU"])
+
+    def test_wait_cpu_can_exceed_wall(self):
+        r = self.measurement(user=1.75, system=0.25, cpu=1_900_000_000)
+        self.assertEqual(r["failures"], [])
+        self.assertEqual(r["metrics"]["process_cpu"], 2_000_000_000)
+
+    def test_unsupported_wait_usage(self):
+        for value in (True, 1, None, "0.01", -0.01, float("nan"), float("inf"),
+                      float("-inf"), 1e308, 0.0000005, 0.0000011, 2.000001):
+            for key in ("user", "system"):
+                with self.subTest(key=key, value=value):
+                    r = self.measurement(**{key: value})
+                    self.assertIn("usage", r["failures"])
+                    self.assertEqual(r["metrics"], {})
+        for user, system in ((0.0, 0.0), (1.75, 0.250001)):
+            self.assertIn("usage", self.measurement(user=user, system=system)["failures"])
+
+    def test_invalid_workload_cpu(self):
+        for cpu in (0, -1, 1.5, "NaN", "inf", 2**64):
+            with self.subTest(cpu=cpu):
+                self.assertTrue(self.measurement(cpu)["failures"])
+
+    def test_no_overlaps(self):
+        self.assertEqual(self.measurement(overlap=0)["failures"], [])
+
+    def test_positive_overlaps(self):
+        self.assertEqual(self.measurement(overlap=7)["failures"], [])
+
+    def test_last_possible_overlap(self):
+        self.assertEqual(self.measurement(overlap=13)["failures"], [])
+
+    def test_first_impossible_overlap(self):
+        self.assertEqual(self.measurement(overlap=14)["failures"], ["worker overlap"])
+
+    def test_resealed_overlap_27(self):
+        self.assertEqual(self.measurement(overlap=27)["failures"], ["worker overlap"])
+
+    def test_both_contradictions_retained(self):
+        r = self.measurement(1_000_000_000, 27, user=0.036322, system=0.002017)
+        self.assertEqual(r["failures"], ["workload CPU exceeds process CPU", "worker overlap"])
+
+    def test_summary_rejects_bad_measurement_before_statistics(self):
+        # The first pair must stop summary construction before any later label is read.
+        for changes, reason in ((dict(cpu=1_000_000_000, user=0.038, system=0.0), "workload CPU"),
+                                (dict(overlap=27), "worker overlap"),
+                                (dict(user=float("inf")), "usage")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                summarize({"00-off": {"failures": []}, "00-on": self.measurement(**changes)})
 
 
 if __name__ == "__main__":

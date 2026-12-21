@@ -14,6 +14,9 @@ SIZE = HEADER.size + 64 * EVENT.size
 SCHEMA = "nsk.k4.w5c1.toy.v1"
 ACTIVATE, OPEN, READY, BIND, CLOSE = range(1, 6)
 PAIRS = 24
+# Two truncated timeval fields and one 1 ns tick per process-clock read.
+CPU_ALLOWANCE_NS = 2 * 999 + 2
+WORKER_BINDINGS = len(OPTIONAL) - 2  # Last two calls run at exit after all joins.
 
 
 def digest(raw):
@@ -60,6 +63,22 @@ def read(path, limit):
     return data
 
 
+def wait_cpu_ns(user, system):
+    """Recover whole timeval microseconds within the toy's two-second CPU budget."""
+    total = 0
+    for value in (user, system):
+        if type(value) is not float or not 0 <= value <= 2:
+            return None
+        us = round(value * 1_000_000)
+        seconds, fraction = divmod(us, 1_000_000)
+        # CPython can multiply the fractional field by 1e-6. Division can
+        # round differently. Neither representation permits fractional us.
+        if value not in (seconds + fraction * 1e-6, us / 1_000_000):
+            return None
+        total += us
+    return total * 1000 if 0 < total <= 2_000_000 else None
+
+
 def assess(row, raw, output, local, mode):
     """row is the separate parent's launch/wait receipt. Never infer wait from CLOSE."""
     failures = []
@@ -75,8 +94,8 @@ def assess(row, raw, output, local, mode):
     check(row["mode"] == mode and row["argv"] == argv and row["env"] == expected, "launch")
     check(all(type(row[k]) is int for k in ("pid", "waited", "code", "status", "start", "end"))
           and 0 < start < end and 0 < pid == row["waited"], "pid or receipt fields")
-    check(all(type(row[k]) is float and row[k] >= 0 for k in ("user", "system"))
-          and row["user"] + row["system"] > 0, "usage")
+    process_cpu = wait_cpu_ns(row["user"], row["system"])
+    check(process_cpu is not None, "usage")
     check(row["timeout"] is False and row["status"] == row["code"] == 0, "native wait")
     check(digest(raw) == row["journal"] and digest(output) == row["output"], "digest")
     check(len(raw) == SIZE, "size")
@@ -89,8 +108,10 @@ def assess(row, raw, output, local, mode):
         check(result == 20250000, "application result")
         check(start < entered <= quorum <= warm < warm + wall <= shutdown <= finished <= end
               and cpu > 0, "application timing")
-        metrics = dict(startup=entered-start, quorum=quorum-start, full=end-start, cpu=cpu,
-                       wall=wall, process_cpu=round(1e9*(row["user"]+row["system"])))
+        if process_cpu is not None:
+            check(cpu <= process_cpu + CPU_ALLOWANCE_NS, "workload CPU exceeds process CPU")
+            metrics = dict(startup=entered-start, quorum=quorum-start, full=end-start, cpu=cpu,
+                           wall=wall, process_cpu=process_cpu)
 
     data = raw[:SIZE].ljust(SIZE, b"\0")
     magic, token, cap, gen, used, lost, fault, active, overlap, abi = HEADER.unpack_from(data)
@@ -104,6 +125,8 @@ def assess(row, raw, output, local, mode):
     check(gen == 1, "generation")
     check(lost == fault == active == 0, "loss or incomplete")
     check(used == 28 and overlap < used and lost == max(0, used-cap), "count")
+    # Only worker records can overlap. Their first atomic entry sees zero.
+    check(overlap < WORKER_BINDINGS, "worker overlap")
     count = min(used, cap, 64)
     check(not any(data[HEADER.size + count * EVENT.size:]), "unreserved data")
     events = [Event(*e) for e in EVENT.iter_unpack(data[HEADER.size:])][:count]
@@ -161,7 +184,7 @@ def assess(row, raw, output, local, mode):
     check(set(OPTIONAL) <= seen.keys(), "conditional")
     check(tuple(names[:4]) == MANDATORY and tuple(names[-2:]) == OPTIONAL[-2:], "phase order")
     for lane in range(4):
-        order = OPTIONAL[lane:14:4]
+        order = OPTIONAL[lane:WORKER_BINDINGS:4]
         check(tuple(n for n in names if n in order) == order, "worker order")
     return dict(failures=failures, metrics=metrics, bindings=names, reserved=used,
                 lost=lost, overlap=overlap, generations=gen)
