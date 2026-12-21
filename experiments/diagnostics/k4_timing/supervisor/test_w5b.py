@@ -55,7 +55,8 @@ class Bindings(unittest.TestCase):
         for change in (dict(pid=8), dict(target="other")):
             mixed = self.prefix+self.line("zmq_poll", **change)
             with self.subTest(change=change):
-                self.assertEqual(self.parse(mixed), sorted(w1.REQUIRED))
+                with self.assertRaisesRegex(w1.Difference, "Transport binding"):
+                    self.parse(mixed)
                 with self.assertRaisesRegex(ValueError, "binding owner/provider"):
                     w5a.bindings([mixed], 7, self.exe)
 
@@ -66,15 +67,16 @@ class Bindings(unittest.TestCase):
     def test_hidden_required_symbol_does_not_count(self):
         mixed = self.prefix+self.line("zmq_poll")
         rest = b"".join(self.line(sym) for sym in sorted(w1.REQUIRED - {"zmq_poll"}))
-        with self.assertRaisesRegex(w1.Difference, "missing ZeroMQ"):
+        with self.assertRaisesRegex(w1.Difference, "Transport binding"):
             w1.bindings(BytesIO(rest+mixed), 7, self.lib, self.exe)
 
     def test_partial_and_unterminated(self):
         line = self.line("zmq_poll")
         with self.assertRaisesRegex(w1.Difference, "Transport binding"):
             self.parse(line[:-2])
-        self.assertEqual(self.parse(line.split(b"zmq_")[0]), sorted(w1.REQUIRED))
-        self.assertEqual(self.parse(line[:-1]), sorted(w1.REQUIRED))
+        for fragment in (line.split(b"zmq_")[0], line[:-1]):
+            with self.assertRaisesRegex(w1.Difference, "Transport binding"):
+                self.parse(fragment)
         self.assertEqual(w5a.bindings([line[:-2]], 7, self.exe), (set(), []))
 
     def test_sealed_mixed_line(self):
@@ -89,16 +91,19 @@ class Bindings(unittest.TestCase):
         self.assertEqual(len(refs), 15)
         self.assertEqual({r[2] for r in refs-set(map(tuple, gate["transport_bindings"]))},
                          {"zmq_msg_init_data", "zmq_msg_send"})
-        mixed = raw.split(b"\n", 58130)[58129]
+        mixed = next(line for i, line in enumerate(BytesIO(raw), 1) if i == 58130)
         self.assertIn(b"symbol `read'", mixed)
         self.assertIn(b"symbol `zmq_getsockopt'", mixed)
-        # Exact sealed bytes after the synthetic quorum. W1 skips even the foreign PID.
-        self.assertEqual(self.parse(mixed), sorted(w1.REQUIRED))
+        self.assertTrue(mixed.endswith(b" [GLIBC_2.2.5]\n"))
+        with self.assertRaisesRegex(w1.Difference, "Transport binding"):
+            self.parse(mixed)
         # Relocate only the Transport filename to avoid resolving any installed objects.
         source, = {r[0] for r in refs}
         relocated = raw.replace(source.encode(), bytes(self.lib))
-        seen = w1.bindings(BytesIO(relocated), pid, self.lib, exe)
-        self.assertEqual(set(seen), {r[2] for r in refs} - {"zmq_getsockopt"})
+        stream = BytesIO(relocated)
+        with self.assertRaisesRegex(w1.Difference, "Transport binding"):
+            w1.bindings(stream, pid, self.lib, exe)
+        self.assertEqual(relocated.count(b"\n", 0, stream.tell()), 58130)
 
 
 class Historical(unittest.TestCase):

@@ -34,7 +34,7 @@ PINS = {
     LOGS / "room74_k4_integration_0686823/SHA256SUMS":
         "6ceaf8c70aa82faa24b9000d3d5b5452a5181fa7831b9db8479f48b7f407cfdf",
     S / "writers.py": "66f2643c72948ffcb74bb368081b7af66830f2b15dcd69c8d1eefcd99c971934",
-    S / "writer_proc.py": "b5f63c026da8d0fde8a04c9a0a5aa4472031ffc66941f508b2c2e561a0c6ad69",
+    S / "writer_proc.py": "ab10e625d5cf32687fd0c838f18b1c0e0f3b91ffaffb1e775465cd74f301ecd5",
     Path("docs/specs/SPEC_b3.md"): "6570246954d83b6c2188cbe091eee7c17c89634d0fe39e20a0cf27c672d154e6",
     Path("docs/specs/SPEC_b3_step2.md"): "f8c142a0685efde1d8d3fe52ef5d8229cafdef8f4570d63c73849d163e3b4816",
     ARCHIVE: "ee874976f1895e18f764a6aa98318d9eba1b4a62d9e04d422e0cde88939050f3",

@@ -1,6 +1,7 @@
 """Offline writer audit. No host process reads, Popen, ROS context or acquisition plan."""
 from copy import deepcopy
 import hashlib
+from io import BytesIO
 from itertools import count
 import json
 import os
@@ -15,7 +16,8 @@ from supervise import DiagnosticRuntime, supervise
 from publishers import BEFORE_EXPLORE
 from writers import (Writers, _Audit, SIM, POSE, CLOCK, CLOCK_ROUTE, POSE_ROUTE,
                      contract, launch_flags)
-from experiments.diagnostics.k4_timing.supervisor.writer_proc import Linux, REQUIRED
+from experiments.diagnostics.k4_timing.supervisor.writer_proc import (
+    Difference, Linux, MAX_LINE, REQUIRED, bindings)
 
 PIDS = {SIM: 11, POSE: 12, CLOCK: 13}
 LEADER = 10
@@ -166,6 +168,78 @@ class Offline(DiagnosticRuntime):
         self.stopped.append(role)
         self.active = False
         raise ValueError("secondary stop failure")
+
+
+class BindingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.lib = Path(tmp.name).resolve() / "libgz-transport13.so.13"
+        self.lib.touch()
+        self.base = b"".join(self.line(symbol) for symbol in sorted(REQUIRED))
+        self.other = self.line("read", source="other", target="libc")
+
+    def line(self, symbol="zmq_poll", pid=12, source=None, target="bridge"):
+        return (f"  {pid}:\tbinding file {source or self.lib} [0] to {target} [0]: "
+                f"normal symbol `{symbol}'\n").encode()
+
+    def parse(self, extra):
+        return bindings(BytesIO(self.base + extra), 12, self.lib, "bridge")
+
+    def test_unrelated_records(self):
+        other = (self.other + b"  12:\tcalling init: " + bytes(self.lib) + b"\n"
+                 + b"  12:\ttrying file=/tmp/bindings/libgz-transport13.so.notes\n"
+                 + self.line("zmq_send", source="other", target=self.lib)
+                 + self.line("zmq_send", source="libgz-transport13.so.d/other")
+                 + self.line("read", target="libc")[:-1] + b" [GLIBC_2.2.5]\n"
+                 + self.line("_ZTVN10__cxxabiv1E", target="libstdc++")
+                 + b"\xff loader text\n")
+        self.assertEqual(self.parse(other), sorted(REQUIRED))
+
+    def test_duplicate_identity_after_quorum(self):
+        alias = self.lib.with_suffix(".alias")
+        alias.symlink_to(self.lib)
+        self.assertEqual(self.parse(self.line(source=alias)), sorted(REQUIRED))
+        alternate = self.lib.with_suffix(".14")
+        alternate.touch()
+        for field, line in (("binding PID", self.line(pid=13)),
+                            ("Transport object", self.line(source=alternate)),
+                            ("ZeroMQ provider", self.line(target="different"))):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(Difference, field):
+                    self.parse(line)
+                with self.assertRaisesRegex(Difference, "Transport binding"):
+                    self.parse(self.other[:-1] + line)
+
+    def test_interleaving(self):
+        good = self.line()
+        for records in ((good, self.other), (self.other, good), (good, good),
+                        (self.other, self.other, good), (self.other, good, self.other),
+                        (good, self.line("zmq_send"), self.line(pid=13))):
+            with self.subTest(records=records), self.assertRaisesRegex(Difference, "Transport binding"):
+                self.parse(b"".join(r[:-1] for r in records) + b"\n")
+
+    def test_malformed(self):
+        good = self.line()
+        for line in (b"\x00" + good, b"\xff noise " + good, good.replace(b"file ", b"file:"),
+                     good.replace(b" [0] to ", b" [0]to "), good.replace(b"binding", b"broken"),
+                     good[:-1] + b" junk\n", good[:-1] + b" [GLIBC_2.2.5]\n",
+                     good[:-1] + b"\r\n", self.line("zmq_"), self.line("zmq_bad.name"),
+                     b" " * MAX_LINE + good):
+            with self.subTest(prefix=line[:30]), self.assertRaisesRegex(Difference, "Transport binding"):
+                self.parse(line)
+
+    def test_fragments(self):
+        good = self.line()
+        # An LF alone cannot make a partial source or symbol trustworthy.
+        for end in (good.index(b"libgz"), good.index(b".so"), good.index(b" [0]"), good.index(b"zmq_"),
+                    good.index(b"zmq_") + 4, len(good) - 2):
+            for suffix in (b"", b"\n"):
+                with self.subTest(end=end, suffix=suffix):
+                    with self.assertRaisesRegex(Difference, "Transport binding"):
+                        self.parse(good[:end] + suffix)
+        with self.assertRaisesRegex(Difference, "Transport binding"):
+            self.parse(good[:-1])
 
 
 class WriterTest(unittest.TestCase):
@@ -488,6 +562,27 @@ class WriterTest(unittest.TestCase):
         with self.src.log.open("a") as stream:
             stream.write(self.src.log.read_text().replace("passive", "different"))
         self.reject("ZeroMQ provider", initial=False)
+
+    def test_mixed_append_latches_failure(self):
+        self.audit.identify()
+        self.audit.continuity()
+        before = self.audit.evidence
+        duplicate = self.src.log.read_bytes().splitlines(keepends=True)[0]
+        with self.src.log.open("ab") as stream:
+            stream.write(b"  12: binding file other [0] to libc [0]: normal symbol `read'")
+            stream.write(duplicate.replace(b"12:", b"13:"))
+        failure = self.reject("Transport binding", initial=False)
+        self.assertEqual(failure["phase"], "continuity")
+        self.assertEqual(self.reject("Transport binding", initial=False), failure)
+        for key in ("bindings", "binding_history"):
+            self.assertEqual(self.audit.evidence[key], before[key])
+
+    def test_unfinished_identification(self):
+        with self.src.log.open("ab") as stream:
+            stream.write(self.src.log.read_bytes().split(b"zmq_")[0])
+        self.assertNotIn("pids", self.through_supervisor("Transport binding", AssertionError))
+        self.assertEqual(self.audit.evidence["failure"]["phase"], "identify")
+        self.assertNotIn("binding_history", self.audit.evidence)
 
     def test_changed_file(self):
         self.audit.identify()

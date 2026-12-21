@@ -55,6 +55,10 @@ class Review(unittest.TestCase):
 
     def test_manifest(self):
         files = self.artifact["manifest"]
+        self.assertEqual(len(files), 68)
+        writer = src.S / "writer_proc.py"
+        self.assertEqual(files[str(writer)], src.PINS[writer])
+        self.assertIn(str(src.S / "static_inputs.py"), files)
         self.assertEqual(self.plan["manifest_sha256"], src.sha(w2.canonical(files)))
         self.assertEqual(len(files), len({Path(p).absolute() for p in files}))
         for path, digest in files.items():
@@ -228,6 +232,7 @@ class Review(unittest.TestCase):
     def test_changed_authorities(self):
         original = src.read
         for target in (src.WORLD, src.TRUTH, src.P / "loader.json", src.RUBY, src.P / "inputs.sha256",
+                       src.S / "writer_proc.py",
                        src.BUILD / "diagnostic.json", src.Q / "proof/link.log",
                        Path("install/nsk_swarm/share/nsk_swarm/launch/swarm_sim.launch.py")):
             def changed(path):

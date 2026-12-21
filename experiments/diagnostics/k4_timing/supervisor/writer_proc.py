@@ -72,22 +72,40 @@ def mappings(raw, stems):
 
 
 REQUIRED = {"zmq_ctx_new", "zmq_poll", "zmq_socket", "zmq_msg_recv"}
+# W5a searches for visible fragments. W1 requires a whole physical record.
 BINDING = re.compile(
     rb"\s*(\d+):\s+binding file (\S+) \[0\] to (\S+) \[0\]: normal symbol `(zmq_\w+)'")
+MAX_LINE = 64 * 1024
+BINDING_HINT = re.compile(rb"binding\b|\bfile[ \t]|\bsymbol\b| \[\d+\] to|(?:^|[ \t`])zmq_")
+RECORD = re.compile(
+    rb"[ \t]*(\d+):[ \t]+binding file ([^\x00-\x20\x7f]+) \[0\] to "
+    rb"([^\x00-\x20\x7f]+) \[0\]: normal symbol `([\w.$]+)'(?: \[([\w.]+)\])?\n")
 
 
 def bindings(stream, pid, transport, provider):
     symbols = set()
-    for line in stream:
-        if b"binding file " not in line or b"zmq_" not in line:
+    while line := stream.readline(MAX_LINE + 1):
+        if len(line) > MAX_LINE or not line.endswith(b"\n"):
+            raise Difference("Transport binding", "bounded LF-terminated line", "unframed")
+        # Inspect the entire line before assigning source and target. A second
+        # writer can interrupt any field, even before the symbol is printed.
+        if b"libgz-transport13" not in line and b"zmq_" not in line:
+            # A cut before the source is identifiable cannot exclude Transport.
+            if re.search(rb"binding file(?:[ \t]+[^ \t\n]*)?\n", line):
+                raise Difference("Transport binding", "complete source", "fragment")
             continue
-        source = line.split(b"binding file ", 1)[1].split(b" [", 1)[0]
-        if b"libgz-transport13.so" not in source:
+        if not BINDING_HINT.search(line):
             continue
-        match = BINDING.fullmatch(line.rstrip())
+        match = RECORD.fullmatch(line)
         if not match:
             raise Difference("Transport binding", "complete record", "malformed")
-        owner, lib, target, symbol = match.groups()
+        owner, lib, target, symbol, version = match.groups()
+        if not lib.rsplit(b"/", 1)[-1].startswith(b"libgz-transport13.so"):
+            continue
+        if not symbol.startswith(b"zmq_"):
+            continue
+        if version or not re.fullmatch(rb"zmq_\w+", symbol):
+            raise Difference("Transport binding", "unversioned ZeroMQ symbol", "malformed")
         check("binding PID", pid, int(owner))
         check("Transport object", True, Path(os.fsdecode(lib)).resolve(strict=True) == transport)
         check("ZeroMQ provider", True, os.fsdecode(target) == provider)
