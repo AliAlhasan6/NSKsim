@@ -98,17 +98,33 @@ def instrumentation(folder, spec, row):
     return limits, ids, int(worker_cpu), rx, taps, data, names
 
 
+# Model one ns uncertainty per endpoint on each clock and up to 500 ppm
+# rate error in either direction. Round 1.0005/0.9995 up to 1000/999.
+WALL_SCALE, CPU_SCALE = 1000, 999
+CLOCK_MARGIN = 2*(WALL_SCALE+CPU_SCALE)
+
+
 def timing(row, emitted, calls, instruments):
     limits, ids, worker_cpu, rx, taps, data, names = instruments
     cut = limits["cutoff"]
     reader = ids["reader"]
     start = row["bridge"]["start"]
     prev, cpu = row["publish"]["start"]+NS//2, 0
+    reads = iter(rx["D"])
+    tightest = 0
     for stamp, a, b, c, d, tid, topic in calls:
         tick = stamp//10_000_000-1
         require(a >= row["publish"]["start"]+NS//2+tick*10_500_000, "callback before tick")
         require(tid == reader and prev <= a <= b <= row["publish"]["end"] and
                 cpu <= c <= d <= b-start, "callback time or TID")
+        if topic == 23:
+            require(prev <= next(reads)[1] <= a, "reader D outside callback gap")
+        # Both CPU reads are inside [a,b]. Include every earlier entry,
+        # so jumps between spans and accumulated excess also fail. The
+        # gap from leave to next enter alone would be too short a bound.
+        tightest = max(tightest, WALL_SCALE*a-CPU_SCALE*c)
+        require(CPU_SCALE*d+tightest <= WALL_SCALE*b+CLOCK_MARGIN,
+                f"callback thread CPU exceeds wall bracket at {stamp} topic {topic}")
         prev, cpu = b, d
     k4 = [r for r in calls if r[-1] == 23]
     end = calls[0][1]
@@ -128,17 +144,15 @@ def timing(row, emitted, calls, instruments):
     require((max(cpu, counters[0])+worker_cpu)//1000 <= budget + 1 and
             worker_cpu <= limits["joined"]-start, "impossible thread accounting")
     timings = []
-    previous = 0
     for i, (_, a, z, c, d, _, _) in enumerate(k4):
         _, low, high = rx["R"][i]
         read = rx["D"][i][1]
         b, p = taps["B"][i], taps["P"][i]
-        require(emitted[i] <= low <= read <= a <= b <= p <= z and
-                previous <= read and high <= cut, "E/R/D/callback/B/P join")
+        require(emitted[i] <= low <= read <= a <= b <= p <= z and high <= cut,
+                "E/R/D/callback/B/P join")
         timings.append(dict(rd_lower=max(0, read-high), rd_upper=read-low, e_to_b=b-emitted[i],
                             d_to_entry=a-read, entry_to_b=b-a, b_to_p=p-b, p_to_exit=z-p,
                             callback=z-a, callback_cpu=d-c))
-        previous = z
     metrics = dict(sampler_gap=distribution(gaps), sampler_cpu=int(worker_cpu),
                    runnable_wait=distribution(b[3]-a[3] for a, b in pairwise(data)),
                    scheduled_cpu=distribution(b[2]-a[2] for a, b in pairwise(data)),

@@ -164,15 +164,16 @@ def assess(folder, label, m, owner):
 
     def native():
         b, p = row["bridge"], row["publish"]
-        require(all(type(row[k]) is int for k in ("startup", "before", "drain", "sigint")),
+        require(all(type(row[k]) is int for k in
+                    ("startup", "before_begin", "before", "drain_begin", "drain", "sigint")),
                 "native clocks")
         wait(b, 60, [[row["sigint"], 2]])
         wait(p, 20, [])
         require(len({b["pid"], p["pid"], owner["parent"]}) == 3 and
-                b["start"] <= row["startup"] <= row["ready"]["at"] <= row["before"] <=
+                b["start"] <= row["startup"] <= row["ready"]["at"] <= row["before_begin"] <= row["before"] <=
                 b["start"]+15*NS and row["before"] <= p["start"] and
                 p["start"]+NS <= row["publisher"]["at"] <=
-                row["active"]["at"] < p["end"] <= row["stop"]["at"] <= row["drain"] <=
+                row["active"]["at"] < p["end"] <= row["stop"]["at"] <= row["drain_begin"] <= row["drain"] <=
                 row["sigint"] < b["end"] <= row["sigint"]+15*NS, "native chronology")
         metrics.update(startup=row["startup"]-b["start"], readiness=row["ready"]["at"]-b["start"],
                        shutdown=b["end"]-row["sigint"], wall=b["end"]-b["start"],
@@ -190,18 +191,20 @@ def assess(folder, label, m, owner):
     def journal():
         b = row["bridge"]
         header = j.initial(spec["token"], owner["parent"], b["pid"])
-        snaps = [(t, si.read(folder/(tag+".bin"))) for tag, t in
-                 (("before", row["before"]), ("drain", row["drain"]), ("final", b["end"]))]
-        witness = j.reconcile(snaps, header, j.expected(m), label.endswith("B"), b["start"], b)
+        snaps = [(row[tag+"_begin"], row[tag], si.read(folder/(tag+".bin")))
+                 for tag in ("before", "drain")]
+        snaps.append((b["end"], b["end"], si.read(folder/"final.bin")))
+        witness = j.reconcile(snaps, header, j.expected(m), label.endswith("B"), b["start"], b,
+                              row["ready"]["at"])
         if label.endswith("B"):
-            require(witness["preinit"] <= row["ready"]["at"] and
-                    witness["first_close"] >= row["sigint"], "witness lifetime")
+            require(witness["first_close"] >= row["sigint"], "witness lifetime")
             witness["quorum_latency"] = witness["quorum"] - b["start"]
             witness["after_release"] = witness["quorum"] >= row["publish"]["start"]
         return witness
 
     if set(row) != {"errors", "resources", "exports", "bridge", "publish", "startup", "ready_size",
-                    "ready_hash", "ready", "before", "publisher", "active", "stop", "drain", "sigint"}:
+                    "ready_hash", "ready", "before_begin", "before", "publisher", "active", "stop",
+                    "drain_begin", "drain", "sigint"}:
         issues["history"] = "missing or unexpected native fields"
     if row.get("errors") != []:
         issues["supervision"] = row.get("errors", "missing status")

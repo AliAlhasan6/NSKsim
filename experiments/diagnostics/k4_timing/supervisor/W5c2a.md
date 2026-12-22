@@ -73,7 +73,7 @@ Startup is fork-start to the parent's first sight of the expected exec
 path (polling at roughly 10 ms). Readiness includes seeing the full ordered
 26 GZ-to-ROS and 10 reverse route messages and capturing the live identity.
 These are upper observations, not the exact entry or subscription times.
-Both arms release the publisher after identical checks and a journal copy.
+Both arms require independent readiness and a validated journal copy.
 No binding quorum gates traffic. The publisher waits up to 10 s for all
 connections, settles 500 ms, then drains 500 ms before exiting.
 
@@ -129,7 +129,8 @@ Check per-thread time without ordering racing threads by reservation time.
 Require unchanged committed prefixes before traffic, after publisher exit
 and after native reap and write sealing. An inconsistent live copy fails
 closed. Require all four of zmq_ctx_new, zmq_poll, zmq_socket and zmq_msg_recv
-by termination. The other 16 are conditional. Record absent names as
+by the post-workload drain checkpoint and again at termination.
+The other 16 are conditional. Record absent names as
 unresolved. No artificial calls. A missing mandatory, unknown symbol,
 unreconciled activity, terminal gap or contradictory wait invalidates proof.
 The first zmq_msg_recv binding must precede or coincide with first D.
@@ -222,6 +223,150 @@ All 16 windows verified. All four D technical and operation assessments
 remain UNKNOWN and ineligible. Both /tmp/w5c1-6zk36i_w and /tmp/w5c1-rw6n1nou
 reproduced 58 results and the exact summary each against the original
 receipts. All checks used bytecode-disabled Python.
+
+## W5c.2a.1 · Offline evidence correction
+
+The input checkpoint was main at
+`c1cef98d3cf750f6525179c3f9f9ac30c4e789be`, 17 ahead and zero behind
+the same local origin/main, with the original four untracked entries.
+The following observations came from disposable synthetic inputs on
+that unchanged revision. No real pilot observer, bridge or publisher ran.
+
+### Reproduction and outcome
+
+I generated all 12 arms in order with the [test fixture](../receiver/bridge/binding_witness/test_bridge.py).
+After changing four arms I rebuilt their sequence numbers and activity
+counts where needed, assessed every arm, inventoried the files and
+computed a fresh canonical receipt SHA-256
+`02ee629612e31d873e91f9bc00fb1da4051b0253b7b19fd58e2774f30504eb0b`.
+All four finding maps were empty. The parent returned `complete=True`.
+The permanent test repeats the mutations and reconstruction with the
+new capture fields. The corrected pre-commit tree produced receipt
+`88332dfdbb3a978f8e20c35e8d446990d049ba99f54061a06791965d4daf26b0`.
+Verification rejected it with `continued after failure`. The other eight
+arms remained clean. These digests identify disposable reconstructions,
+with no external custody claim. Revision and source changes affect them.
+
+| Case | Parent observation in ns | Corrected finding |
+|---|---|---|
+| F1, 1B | Copied before over drain at 48,999,999,990. All four bindings first appeared in final at 41,000,001,004 through 41,000,001,007. | Missing drain quorum and retrospective final record |
+| F2, 2B | Removed zmq_socket from drain. First resolution at 69,000,000,007 followed SIGINT by 7 and preceded first close by 1. | Missing zmq_socket at drain |
+| F3, 3B | For first K4 entry a, changed preceding non-K4 exit to a − 1. D was a − 6 on the same TID. | D overlaps the previous callback by 5 |
+| F4, 4B | Added 100,000,000 to first K4 CPU exit and both subsequent CPU endpoints throughout. Reported 100,000,005 CPU in 20 wall, within the 900,000,000 process budget. | Reader CPU exceeds its wall bracket |
+
+For F5 I supplied the correct initial B header with an empty body.
+Synthetic readiness, process inspection and storage passed. The parent
+reached both mocked dispatches in order, bridge then publish. I stopped
+at the second dispatch. The correction reaches only the bridge, keeps
+the raw copy and records the error and wait.
+
+### Checkpoints and publisher release
+
+The parent now brackets each live copy with monotonic readings in
+`native.json`. The new `before_begin` and `drain_begin` fields are required.
+Readiness precedes the first bracket. Publisher reap and the final live
+identity capture precede the second. SIGINT follows it. Native reap
+bounds the last possible event, even though sealing and copying follow.
+Each committed prefix must remain byte-identical. The observer increments
+activity, reserves a slot, timestamps it and publishes sequence last.
+An event absent from a coherent copy cannot have been timestamped before
+that copy began. Equality and publication during the copy remain possible.
+We impose no timestamp order between independent binding threads.
+A live copy can race a writer and fail closed. The bracket cannot locate
+publication within that interval or recover a missed loader callback.
+
+The same decoder runs before publisher release and during reconstruction.
+A must equal the untouched initial channel. B needs the right operation,
+PID, generation, ABI, activation, both object identities and preinit by
+readiness. Every available binding, counter, sequence and unused byte
+must reconcile with no fault, active writer or early close. Invalid or
+interrupted validation blocks traffic. A clean B prefix with zero
+bindings permits natural lazy resolution. The four names must be present
+at drain and at termination. A late optional or matching repeat is valid.
+A conflicting provider still fails independently of drain coverage.
+
+A drain finding is retained while orderly SIGINT, export and wait proceed.
+Failure handling keeps separate errors, attempts reverse-order cleanup,
+rechecks direct-child status on cleanup failure and retries termination
+and wait without another grace period. If status or KILL cannot be
+confirmed, the fallback wait is nonblocking. A failed seal triggers a
+best-effort raw copy. Failed cleanup, missing waits or storage errors
+invalidate the arm. Kernel waits and filesystem calls have no hard
+real-time bound. Durable retention still depends on writable storage.
+
+### Reader chronology and CPU uncertainty
+
+[Receiver](../receiver/bridge/receiver.cc) timestamps D on successful
+receive before frame processing. The [private patch](../receiver/bridge/boundary/private.patch)
+keeps the [service span](../receiver/bridge/service/service.cc) around
+the synchronous callback and B/P taps. On the verified single reader
+we require preceding exit ≤ D ≤ entry across the full wire sequence.
+The separate I/O thread can still finish its R bracket after D.
+
+Service reads CLOCK_MONOTONIC, CLOCK_THREAD_CPUTIME_ID, then the CPU
+clock again and finally monotonic. For any callbacks i ≤ j, CPU from
+entry i to exit j fits inside the outer wall interval from entry i to
+exit j, subject to clock uncertainty. The gap between wall exit and
+the next wall entry excludes both adjacent CPU reads. Using that gap
+alone would exclude valid CPU time. A running maximum of
+`1000 × wall_in − 999 × cpu_in` checks all such intervals in one pass,
+including excursions accumulated over many short callbacks.
+
+The explicit screening model assumes high-resolution Linux clocks and
+reserves one nominal ns per reading, two endpoints on each clock.
+The Linux 6.8 headers define HIGH_RES_NSEC as 1 in
+`include/linux/hrtimer_defs.h` and MAXFREQ as 500,000 ns/s in
+`include/linux/timex.h`. We assume up to 500 ppm rate error per clock,
+using the latter frequency scale as a conservative allowance on both.
+The worst modeled rate ratio 1.0005 / 0.9995 rounds up to 1000 / 999.
+The inclusive integer test is
+`999 × (CPU_ns − 2) ≤ 1000 × (wall_ns + 2)`.
+A 20 ns bracket accepts 24 ns and rejects 25. A 1,020 ns two-callback
+bracket accepts 1,025 and rejects 1,026. These are model boundaries.
+Nominal resolution and frequency discipline do not bound every scheduler
+accounting error, migration effect or clock adjustment. Larger differences
+require review. No live clock calibration ran. The wait4 microsecond
+conversion, sampler and process budget checks remain separate. Combined
+process CPU can exceed elapsed time.
+
+### Verification from the repository root
+
+```bash
+set -eo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+K=experiments/diagnostics/k4_timing
+S=$K/supervisor
+W=$K/receiver/bridge/binding_witness
+venv/bin/python -B -m unittest experiments.diagnostics.k4_timing.receiver.bridge.binding_witness.test_bridge
+timeout 90 venv/bin/python -B "$W/test_witness.py"
+PYTHONPATH=. venv/bin/python -B "$S/test_writers.py"
+PYTHONPATH=. venv/bin/python -B "$S/test_review_plan.py"
+for t in w5a w5b evidence wrapper w4c admission admission_history; do
+  echo "$t"
+  PYTHONPATH=.:/opt/ros/jazzy/lib/python3.12/site-packages LD_LIBRARY_PATH=/opt/ros/jazzy/lib:/opt/ros/jazzy/lib/x86_64-linux-gnu venv/bin/python -B -m unittest "$S/test_$t.py"
+done
+```
+
+The [W5c.1 verification block](W5c1.md#reproduce-from-the-repository-root)
+gives the exact read-only commands starting with `l=experiments/logs/b3test`
+through the window count and the revision-specific W2 reconstruction.
+The 68-input manifest stays pinned, review-only, with no attempt.
+The two W5c.1 temporary directories named above were absent on this
+checkout. Neither batch was regenerated.
+
+458 unique passes across the 434-test baseline and 24 additions.
+The bridge suite now has 48 cases. All other suite counts are unchanged.
+Zero failures, errors or skips. The five unavailable comparison IPC cases
+and live ROS graph tests remain excluded. All 887 + 307 + 307 entries
+verified, both manifest digests matched the registered values above,
+all 16 windows verified and all four historical D assessments remained
+UNKNOWN for technical and operation binding, with launch eligibility false.
+
+**Stop for independent ChatGPT Work review.** Technical qualification
+of synthetic evidence grants no execution authority. No W5c.2b preparation
+or execution occurred. B2 remains frozen, B3 paused at 4/15 and both
+K4 failures stand. `authorization=BLOCK`, `launch_eligible=False`,
+`execution=NOT_STARTED`.
 
 ## Proposed W5c.2b procedure for independent review only
 

@@ -100,7 +100,8 @@ def decode(raw, start, end, header, objects, *, enabled=True, final=True):
         latest = max(latest, t)
     require(not issues, ", ".join(issues))
     require(tuple(calls[n] for n in SYMBOLS) == fields[11:-1], "activity loss")
-    require(preinit is not None and closed == ({1, 2} if final else set()), "terminal coverage")
+    require(preinit is not None, "missing preinit")
+    require(closed == ({1, 2} if final else set()), "terminal coverage")
     missing = sorted(set(elf.MANDATORY)-calls.keys())
     require(not final or not missing, f"missing mandatory {missing}")
     return dict(coverage="complete" if final else "prefix", records=count, activation=activated,
@@ -109,15 +110,43 @@ def decode(raw, start, end, header, objects, *, enabled=True, final=True):
                 quorum=None if missing else max(first[n] for n in elf.MANDATORY))
 
 
-def reconcile(snapshots, header, objects, enabled, start, wait):
+def checkpoints(snapshots, header, objects, enabled, start, ready):
+    """Validate all available copies, including the live gate before traffic."""
+    require(1 <= len(snapshots) <= 3, "checkpoint count")
+    prefix = b""
+    floor, previous = start, ready
+    issues = []
+    for tag, (begin, end, raw) in zip(("before", "drain", "final"), snapshots):
+        require(type(begin) is type(end) is int and start <= previous <= begin <= end,
+                f"{tag} checkpoint chronology")
+        if not raw[HEADER.size:].startswith(prefix):
+            issues.append(f"{tag}: prefix continuity")
+        try:
+            row = decode(raw, start, end, header, objects, enabled=enabled, final=tag == "final")
+        except ValueError as exc:
+            issues.append(f"{tag}: {exc}")
+            # A corrupt copy cannot establish a new prefix or time floor.
+        else:
+            committed = raw[HEADER.size:HEADER.size + row.get("records", 0)*EVENT.size]
+            # Reservation precedes timestamping. An unseen reservation can
+            # race the previous copy, but cannot predate its lower bound.
+            for event in EVENT.iter_unpack(committed[len(prefix):]):
+                if event[8] < floor:
+                    issues.append(f"{tag}: retrospective record {event[0]}")
+                    break
+            prefix, floor = committed, begin
+            if enabled and tag == "before" and row["preinit"] > ready:
+                issues.append("preinit after readiness")
+            if enabled and tag == "drain" and row["missing"]:
+                issues.append(f"drain: missing mandatory {row['missing']}")
+        previous = end
+    require(not issues, ", ".join(issues))
+    return row
+
+
+def reconcile(snapshots, header, objects, enabled, start, wait, ready):
     require(len(snapshots) == 3, "checkpoint count")
     require(wait["pid"] == wait["waited"] == HEADER.unpack(header)[3] and
-            wait["status"] == wait["code"] == 0 and snapshots[-1][0] == wait["end"], "native wait")
-    prefix = b""
-    previous = start
-    for i, (end, raw) in enumerate(snapshots):
-        require(previous <= end and raw[HEADER.size:].startswith(prefix), "prefix continuity")
-        row = decode(raw, start, end, header, objects, enabled=enabled, final=i == 2)
-        prefix = raw[HEADER.size:HEADER.size + row.get("records", 0)*EVENT.size]
-        previous = end
-    return row
+            wait["status"] == wait["code"] == 0 and snapshots[-1][:2] == (wait["end"],)*2,
+            "native wait")
+    return checkpoints(snapshots, header, objects, enabled, start, ready)

@@ -81,8 +81,9 @@ def terminal(pid):
     return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
-def reap(child):
-    pid, status, ru = os.wait4(child["pid"], 0)
+def reap(child, options=0):
+    pid, status, ru = os.wait4(child["pid"], options)
+    require(pid == child["pid"], "child still running")
     user, system = (round(t*1e6) for t in (ru.ru_utime, ru.ru_stime))
     child.update(waited=pid, status=status, code=os.waitstatus_to_exitcode(status), end=now(),
                  cpu_us=user+system, user_us=user, system_us=system)
@@ -218,7 +219,14 @@ def arm(label, owner, approval):
     row = dict(errors=[], resources=[], exports=[])
     fd = notify = None
     children = []
+    snapshots = []
     prior = usage(folder.parent)-usage(folder)
+
+    def attempt(fn, *args):
+        try:
+            return fn(*args)
+        except BaseException as exc:
+            row["errors"].append(repr(exc))
 
     def guard(phase="active"):
         n = sum(len(tasks(p["pid"])) for p in children if "waited" not in p)
@@ -230,9 +238,14 @@ def arm(label, owner, approval):
             deadline(end)
 
     def checkpoint(name):
+        row[name+"_begin"] = now()
         raw = j.snapshot(fd)
         row[name] = now()
         save(folder/(name+".bin"), raw)
+        snapshots.append((row[name+"_begin"], row[name], raw))
+        header = j.initial(spec["token"], owner["parent"], b["pid"])
+        j.checkpoints(snapshots, header, j.expected(m), label.endswith("B"),
+                      b["start"], row["ready"]["at"])
 
     end = now()+60*NS
     try:
@@ -255,10 +268,13 @@ def arm(label, owner, approval):
             guard()
             time.sleep(.01)
         capture(folder, "ready", "bridge", b, m, spec, owner, row)
-        checkpoint("before")
+        attempt(checkpoint, "before")
         guard()
         deadline(limit)
         require(row["resources"][-1][2] >= c.storage.LAUNCH, "publisher launch storage")
+        if row["errors"]:
+            return  # finally still stops and waits for the bridge
+        require(not terminal(pid), "bridge lost before traffic")
         p = row["publish"] = _spawn("publish", label, owner, fd, approval)
         children.append(p)
         limit = p["start"]+20*NS
@@ -274,7 +290,8 @@ def arm(label, owner, approval):
         require(p["status"] == 0 and "active" in row, "publisher failed")
         deadline(limit)
         capture(folder, "stop", "bridge", b, m, spec, owner, row)
-        checkpoint("drain")
+        # A failed drain invalidates the arm. Still request orderly export.
+        attempt(checkpoint, "drain")
         notify = watch(folder, spec["trace"])
         require(not terminal(pid), "early shutdown")
         row["sigint"] = send(b, signal.SIGINT)
@@ -292,23 +309,27 @@ def arm(label, owner, approval):
     except BaseException as exc:
         row["errors"].append(repr(exc))
     finally:
-        def attempt(fn, *args):
+        for child in reversed(children):
             try:
-                fn(*args)
+                cleanup(child)
             except BaseException as exc:
                 row["errors"].append(repr(exc))
-
-        for child in reversed(children):
-            attempt(cleanup, child)
+                if "waited" in child:
+                    continue
+                # Retry an interrupted cleanup without another TERM grace.
+                # Reconfirm ownership before signalling an unreaped PID.
+                stopped = attempt(terminal, child["pid"])
+                if stopped is False:
+                    stopped = attempt(send, child, signal.SIGKILL) is not None
+                attempt(reap, child, 0 if stopped else os.WNOHANG)
         if notify is not None:
             attempt(os.close, notify)
         if fd is not None:
-            try:
-                raw = j.snapshot(fd, True)
-            except OSError as exc:
-                row["errors"].append(repr(exc))
-                raw = j.snapshot(fd)
-            attempt(save, folder/"final.bin", raw)
+            raw = attempt(j.snapshot, fd, True)
+            if raw is None:
+                raw = attempt(j.snapshot, fd)
+            if raw is not None:
+                attempt(save, folder/"final.bin", raw)
             attempt(os.close, fd)
         attempt(guard, "teardown")
         save(folder/"native.json", row)
